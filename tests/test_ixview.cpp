@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 IxView contributors
 #include "animation_fixture.h"
+#include "file_dialog_driver.h"
 #include "core/app_storage.h"
 #include "core/apng_codec.h"
 #include "core/batch_pipeline.h"
@@ -2070,8 +2071,7 @@ class IxTests : public QObject {
             handled = true;
             QTimer::singleShot(400, dialog, [&, dialog] {
                 stayed = window.document().path == first;
-                dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"))->setText(output);
-                QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+                QVERIFY(ix::test::submitSavePath(*dialog, output));
             });
         });
         const bool native = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
@@ -2117,8 +2117,7 @@ class IxTests : public QObject {
             auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
             if (dialog && !handled) {
                 handled = true;
-                dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"))->setText(output);
-                QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+                QVERIFY(ix::test::submitSavePath(*dialog, output));
             } else if (auto *message = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
                 if (auto *save = message->button(QMessageBox::Save))
                     save->click();
@@ -2170,8 +2169,7 @@ class IxTests : public QObject {
             window.dispatch(QStringLiteral("grayscale"));
             QTimer::singleShot(200, dialog, [&, dialog] {
                 stayed = window.document().path == first && !window.document().modified;
-                dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"))->setText(output);
-                QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+                QVERIFY(ix::test::submitSavePath(*dialog, output));
             });
         });
         timer.start(20);
@@ -2655,8 +2653,7 @@ class IxTests : public QObject {
         connect(&timer, &QTimer::timeout, &window, [&] {
             if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget()); dialog && !selected) {
                 selected = true;
-                dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"))->setText(target);
-                QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+                QVERIFY(ix::test::submitSavePath(*dialog, target));
             } else if (auto *message = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
                 if (auto *yes = message->button(QMessageBox::Yes))
                     yes->click();
@@ -4354,18 +4351,9 @@ class IxTests : public QObject {
                 if (!dialogError.isEmpty()) {
                     dialog->reject();
                 } else if (!submitted) {
-                    // selectFile() and repeated queued accepts can race the
-                    // dialog's directory model. Set the Qt editor explicitly
-                    // and submit exactly once, before entering any nested loop.
-                    auto *editor = dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
-                    if (!editor) {
-                        dialogError = QStringLiteral("Expected a non-native save dialog with fileNameEdit");
-                        dialog->reject();
-                        return;
-                    }
-                    editor->setText(target);
                     submitted = true;
-                    QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+                    if (!ix::test::submitSavePath(*dialog, target))
+                        dialogError = QStringLiteral("The save chooser did not select the intended target");
                 }
             } else if (auto *dialog = qobject_cast<QDialog *>(modal);
                        dialog && (!dialogError.isEmpty() || !qobject_cast<QProgressDialog *>(dialog))) {
@@ -4442,8 +4430,7 @@ class IxTests : public QObject {
             } else if (auto *dialog = qobject_cast<QFileDialog *>(modal)) {
                 if (!submitted) {
                     submitted = true;
-                    dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"))->setText(target);
-                    QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+                    QVERIFY(ix::test::submitSavePath(*dialog, target));
                 }
             } else if (auto *dialog = qobject_cast<QDialog *>(modal);
                        dialog && !qobject_cast<QProgressDialog *>(modal)) {
@@ -4511,15 +4498,9 @@ class IxTests : public QObject {
                     // The chooser must not confirm overwrites itself: a Save As
                     // onto the current file is answered by a single app question.
                     chooserDisabledConfirm = dialog->testOption(QFileDialog::DontConfirmOverwrite);
-                    auto *editor = dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
-                    if (!editor) {
-                        dialogError = QStringLiteral("Expected a non-native save dialog with fileNameEdit");
-                        dialog->reject();
-                        return;
-                    }
-                    editor->setText(path);
                     submitted = true;
-                    QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+                    if (!ix::test::submitSavePath(*dialog, path))
+                        dialogError = QStringLiteral("The save chooser did not select the current file");
                 }
             } else if (auto *dialog = qobject_cast<QDialog *>(modal);
                        dialog && (!dialogError.isEmpty() || !qobject_cast<QProgressDialog *>(dialog))) {
@@ -4577,8 +4558,7 @@ class IxTests : public QObject {
                     button->click();
             } else if (auto *dialog = qobject_cast<QFileDialog *>(modal); dialog && !submitted) {
                 submitted = true;
-                dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"))->setText(target);
-                QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+                QVERIFY(ix::test::submitSavePath(*dialog, target));
             }
         });
         timer.start(10);
@@ -4670,8 +4650,7 @@ class IxTests : public QObject {
                 rejected = window.statusBar()->currentMessage();
             } else if (auto *dialog = qobject_cast<QFileDialog *>(modal); dialog && !submitted) {
                 submitted = true;
-                dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"))->setText(target);
-                QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+                QVERIFY(ix::test::submitSavePath(*dialog, target));
             }
         });
         timer.start(10);
@@ -4921,8 +4900,7 @@ class IxTests : public QObject {
         connect(&timer, &QTimer::timeout, &window, [&] {
             if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget()); dialog && !selected) {
                 selected = true;
-                dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"))->setText(target);
-                QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+                QVERIFY(ix::test::submitSavePath(*dialog, target));
             }
         });
         timer.start(20);

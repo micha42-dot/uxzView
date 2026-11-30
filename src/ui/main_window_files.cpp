@@ -313,8 +313,12 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
         // The native dialog runs its own modal loop; the companion is a child
         // tool window and stays interactive while it is open.
         const bool accepted = chooser.exec() == QDialog::Accepted;
-        if (accepted)
-            target = selectedSaveTarget(chooser.selectedFiles().value(0), chooser.selectedNameFilter(), formats);
+        if (accepted) {
+            const auto paths = chooser.selectedFiles();
+            // The Qt picker can retain a file selection alongside typed text.
+            target = paths.size() == 1 ? selectedSaveTarget(paths.front(), chooser.selectedNameFilter(), formats)
+                                       : SaveTarget{};
+        }
         // An accepted save can take over a running probe with matching options.
         if (companion) {
             saveOptions = companion->options();
@@ -330,7 +334,10 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
         }
         if (!accepted) return false;
         path = target.suggestedPath;
-        if (path.isEmpty()) return false;
+        if (path.isEmpty()) {
+            showError(IX_TEXT("Ungültiger Dateiname."));
+            return false;
+        }
         if (saveOptions.format != target.format.id)
             saveOptions = loadSaveOptions(target.format.id);
         else if (companion)

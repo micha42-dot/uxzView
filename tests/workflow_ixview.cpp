@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/codec_registry.h"
 #include "animation_fixture.h"
+#include "file_dialog_driver.h"
 #include "core/directory_index_service.h"
 #include "core/batch_pipeline.h"
 #include "core/batch_report.h"
@@ -2141,13 +2142,28 @@ class WorkflowTests : public QObject {
     }
     void saveKeepsTargetChangedDuringLossWarning_data() {
         QTest::addColumn<bool>("titlelessMessages");
-        QTest::newRow("platform-default") << false;
-        QTest::newRow("titleless-macos-dialogs") << true;
+        QTest::addColumn<bool>("ambiguousFilename");
+        QTest::newRow("platform-default") << false << false;
+        QTest::newRow("titleless-macos-dialogs") << true << false;
+        QTest::newRow("ambiguous-filename") << false << true;
     }
     void saveKeepsTargetChangedDuringLossWarning() {
         QFETCH(bool, titlelessMessages);
-        const auto source = temporary_.filePath(QStringLiteral("save-warning-source.png"));
-        const auto target = temporary_.filePath(QStringLiteral("save-warning-target.jpg"));
+        QFETCH(bool, ambiguousFilename);
+        QSettings settings;
+        const auto previousMode = settings.value(QStringLiteral("save/preferOriginal"));
+        const auto previousFormat = settings.value(QStringLiteral("save/format"));
+        const auto restoreSaveFormat = qScopeGuard([&] {
+            if (previousMode.isValid()) settings.setValue(QStringLiteral("save/preferOriginal"), previousMode);
+            else settings.remove(QStringLiteral("save/preferOriginal"));
+            if (previousFormat.isValid()) settings.setValue(QStringLiteral("save/format"), previousFormat);
+            else settings.remove(QStringLiteral("save/format"));
+        });
+        settings.setValue(QStringLiteral("save/preferOriginal"), false);
+        settings.setValue(QStringLiteral("save/format"), QStringLiteral("jpeg"));
+        const auto name = QString::fromLatin1(QTest::currentDataTag());
+        const auto source = temporary_.filePath(name + QStringLiteral("-source.png"));
+        const auto target = temporary_.filePath(name + QStringLiteral("-target.jpg"));
         QImage image(32, 16, QImage::Format_ARGB32);
         image.fill(QColor(255, 0, 0, 80));
         QVERIFY(image.save(source));
@@ -2158,6 +2174,7 @@ class WorkflowTests : public QObject {
         window.openPath(source);
         QTRY_VERIFY(!window.isBusy() && window.document().path == source);
         const auto sourceHash = ix::sha256File(source);
+        const auto targetHash = ix::sha256File(target);
         const auto warningText = ix::CodecRegistry::exportLosses(window.document(), "jpg")
                                      .join(QStringLiteral("\n\n")) +
                                  ix::localized(QStringLiteral("\n\nTrotzdem speichern?"));
@@ -2166,7 +2183,10 @@ class WorkflowTests : public QObject {
         const auto restore = qScopeGuard([native] {
             QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, native);
         });
-        bool chosen = false, changed = false;
+        const auto invalidFilenameText = ix::localized(QStringLiteral("Ungültiger Dateiname."));
+        const auto conflictText = ix::localized(QStringLiteral(
+            "Die Zieldatei wurde inzwischen verändert. Bitte vor dem Speichern erneut prüfen."));
+        bool chosen = false, changed = false, sawOverwrite = false, sawConflict = false, sawInvalidFilename = false;
         QString protectedHash, dialogError;
         QElapsedTimer deadline;
         deadline.start();
@@ -2181,27 +2201,58 @@ class WorkflowTests : public QObject {
             }
             if (auto *dialog = qobject_cast<QFileDialog *>(modal)) {
                 if (!chosen) {
+                    if (!ambiguousFilename) {
+                        chosen = ix::test::submitSavePath(*dialog, target);
+                        if (!chosen)
+                            dialogError = QStringLiteral("The save chooser did not select the intended JPEG");
+                        return;
+                    }
                     auto *editor = dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
-                    if (!editor) {
-                        dialogError = QStringLiteral("Expected the Qt save filename editor");
+                    auto *fileView = dialog->findChild<QAbstractItemView *>(QStringLiteral("listView"));
+                    if (!editor || !fileView) {
+                        dialogError = QStringLiteral("Expected the Qt save filename editor and file view");
+                        dialog->reject();
+                        return;
+                    }
+                    // Programmatic text changes can leave the original file
+                    // selected in the view, taking precedence over typed names.
+                    fileView->clearSelection();
+                    {
+                        const QSignalBlocker blockEditor(editor);
+                        editor->setText(QStringLiteral("\"%1\" \"%2\"")
+                                            .arg(QFileInfo(source).fileName(), QFileInfo(target).fileName()));
+                    }
+                    const auto paths = dialog->selectedFiles();
+                    if (paths != QStringList{source, target}) {
+                        dialogError = QStringLiteral("Unexpected save selection: %1").arg(paths.join(QStringLiteral(", ")));
                         dialog->reject();
                         return;
                     }
                     chosen = true;
-                    editor->setText(target);
                     QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
                 }
             } else if (auto *message = qobject_cast<QMessageBox *>(modal)) {
                 // QMessageBox::setWindowTitle is deliberately ignored on macOS.
                 // Also exercise that behavior on other CI hosts.
                 if (titlelessMessages) message->QWidget::setWindowTitle(QString());
-                if (!changed && message->icon() == QMessageBox::Warning &&
+                if (message->text() == invalidFilenameText && ambiguousFilename) {
+                    sawInvalidFilename = true;
+                } else if (message->icon() == QMessageBox::Question && !ambiguousFilename &&
+                           message->text().endsWith(QLatin1Char('\n') + target)) {
+                    sawOverwrite = true;
+                } else if (sawOverwrite && !changed && message->icon() == QMessageBox::Warning &&
                     message->text() == warningText &&
                     message->standardButtons() == (QMessageBox::Yes | QMessageBox::Cancel)) {
                     QImage newer(113, 71, QImage::Format_RGB32);
                     newer.fill(Qt::blue);
                     changed = newer.save(target);
                     protectedHash = ix::sha256File(target);
+                } else if (changed && message->text() == conflictText) {
+                    sawConflict = true;
+                } else {
+                    dialogError = QStringLiteral("Unexpected save dialog: %1").arg(message->text());
+                    message->reject();
+                    return;
                 }
                 if (auto *yes = message->button(QMessageBox::Yes)) yes->click();
                 else if (auto *ok = message->button(QMessageBox::Ok)) ok->click();
@@ -2212,12 +2263,19 @@ class WorkflowTests : public QObject {
         timer.stop();
         QVERIFY2(dialogError.isEmpty(), qPrintable(dialogError));
         QVERIFY(chosen);
+        QCOMPARE(ix::sha256File(source), sourceHash);
+        QCOMPARE(window.document().path, source);
+        if (ambiguousFilename) {
+            QVERIFY(sawInvalidFilename);
+            QCOMPARE(ix::sha256File(target), targetHash);
+            return;
+        }
+        QVERIFY(sawOverwrite);
         QVERIFY2(changed, "Expected the JPEG loss warning before rewriting the save destination");
+        QVERIFY(sawConflict);
         QVERIFY(!protectedHash.isEmpty());
         QCOMPARE(ix::sha256File(target), protectedHash);
         QCOMPARE(QImage(target).size(), QSize(113, 71));
-        QCOMPARE(ix::sha256File(source), sourceHash);
-        QCOMPARE(window.document().path, source);
     }
     void batchPlanHashesOnlyEligibleReplacements() {
         const auto source = photo(QStringLiteral("plan-eligibility/source.png"), Qt::red);
