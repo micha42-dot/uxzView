@@ -243,10 +243,10 @@ class SavingTests : public QObject {
         QVERIFY(error(expected,read)<16);
     }
     void formatsAndTargets() {
-        ix::CodecRegistry registry; const auto formats=ix::writableSaveFormats(registry);
+        const auto formats = ix::writableSaveFormats();
         QVERIFY(!formats.isEmpty());
         for(const auto &f:formats) {
-            QVERIFY(registry.canWrite(f.id)); QVERIFY(!f.extensions.isEmpty());
+            QVERIFY(ix::CodecRegistry::canWrite(f.id)); QVERIFY(!f.extensions.isEmpty());
             const auto fixed=ix::preferredSaveTarget(QStringLiteral("/photos/source.png"),"png",formats,false,f.id);
             QCOMPARE(fixed.format.id,f.id);
             if(f.id!="png") { QVERIFY(fixed.needsDialog); QVERIFY(fixed.suggestedPath!=QStringLiteral("/photos/source.png")); }
@@ -319,7 +319,7 @@ class SavingTests : public QObject {
             ix::SettingsDialog dialog; auto *mode=dialog.findChild<QComboBox *>(QStringLiteral("save/preferOriginal"));
             auto *format=dialog.findChild<QComboBox *>(QStringLiteral("save/format"));
             dialog.selectPage(QStringLiteral("saveSettingsPage"));
-            const auto formats=ix::writableSaveFormats(ix::CodecRegistry()); QCOMPARE(format->count(),formats.size());
+            const auto formats=ix::writableSaveFormats(); QCOMPARE(format->count(),formats.size());
             mode->setCurrentIndex(1); format->setCurrentIndex(format->findData(QStringLiteral("jpeg")));
             dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
             QCOMPARE(dialog.result(),int(QDialog::Accepted));
@@ -1131,8 +1131,7 @@ void SavingTests::unsupportedIccRespectsExportChoice() {
 void SavingTests::jpegFilterMatchesCanonicalFormat() {
     // A JFIF-labeled filter (as advertised by some Qt builds) must resolve
     // to the canonical jpeg entry, never to a phantom JFIF default.
-    ix::CodecRegistry registry;
-    const auto formats = ix::writableSaveFormats(registry);
+    const auto formats = ix::writableSaveFormats();
     const auto byId = [&](const QByteArray &id) {
         return std::find_if(formats.cbegin(), formats.cend(),
                             [&](const auto &f) { return f.id == id; });
@@ -1153,11 +1152,15 @@ void SavingTests::everyWritableCapabilityIdIsCanonicalAndWritable() {
     // must be canonical: Qt builds that advertise JFIF first would otherwise
     // store "jfif", and the batch plan would name outputs .jfif.
     ix::CodecRegistry registry;
+    const auto formats = ix::writableSaveFormats();
     for (const auto &cap : registry.capabilities()) {
         if (!cap.write || cap.extensions.isEmpty())
             continue;
         const auto raw = cap.extensions.first().toLatin1();
         const auto id = ix::canonicalSaveFormat(raw);
+        QVERIFY2(std::any_of(formats.cbegin(), formats.cend(), [&](const auto &format) {
+            return format.id == id;
+        }), qPrintable(QStringLiteral("Missing writable capability %1 in the save picker").arg(QString::fromLatin1(id))));
         QVERIFY2(ix::CodecRegistry::canWrite(id),
                  qPrintable(QStringLiteral("capability %1 -> id %2 is not writable")
                                 .arg(QString::fromLatin1(raw), QString::fromLatin1(id))));

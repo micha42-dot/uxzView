@@ -56,7 +56,7 @@ QList<PipelineFile> BatchPipeline::plan(const PipelineJob &job, const std::atomi
     // batch outputs never carry an alias extension such as .jfif or .jpe.
     QByteArray extension = format;
     if (!format.isEmpty())
-        for (const auto &f : writableSaveFormats(CodecRegistry()))
+        for (const auto &f : writableSaveFormats())
             if (f.id == format) {
                 extension = f.suffix().toLatin1();
                 break;

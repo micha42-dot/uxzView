@@ -1416,7 +1416,16 @@ class WorkflowTests : public QObject {
         const auto selection = view->selection();
         const auto revision = window.document().sourceRevision;
         const auto shortcuts = resize->shortcuts();
-        const auto actions = window.findChildren<QAction *>();
+        const auto mainWindowActions = [&window] {
+            auto actions = window.findChildren<QAction *>();
+            // The file picker can be created during idle time between language
+            // changes. Its private actions don't belong to the main window UI.
+            if (const auto *picker = window.findChild<QFileDialog *>(QStringLiteral("imageSaveDialog")))
+                for (auto *action : picker->findChildren<QAction *>())
+                    actions.removeAll(action);
+            return actions;
+        };
+        const auto actions = mainWindowActions();
         // A retained modeless message uses the same formatted binding as About.
         QLabel formatted(&window);
         ix::bindUiText(&formatted, "text", QStringLiteral("Hintergrundfarbe: %1 …"), {}, {}, {QStringLiteral("#000000")});
@@ -1457,7 +1466,7 @@ class WorkflowTests : public QObject {
             QVERIFY(row.isValid());
             auto label = resize->text(); label.remove(QLatin1Char('&'));
             QCOMPARE(row.data().toString(), label);
-            QCOMPARE(window.findChildren<QAction *>(), actions);
+            QCOMPARE(mainWindowActions(), actions);
             QCOMPARE(resize->shortcuts(), shortcuts);
             auto *open = window.findChild<QAction *>(QStringLiteral("open"));
             const auto description = ix::localized(QStringLiteral("Bilddatei öffnen"));

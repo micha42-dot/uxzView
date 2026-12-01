@@ -70,8 +70,8 @@ class MainWindow : public QMainWindow {
     QFileDialog *savePicker_ = nullptr;
     SaveOptionsDialog *saveOptionsDialog_ = nullptr;
     QString saveOptionsLanguage_;
-    QFuture<QList<SaveFormat>> saveFormatsWarmup_;
-    bool saveUiWarmupScheduled_ = false;
+    QFuture<void> saveFormatsWarmup_;
+    bool saveFormatsWarmupStarted_ = false;
     bool saveUiWarmed_ = false;
     ImageDocument document_;
     ImageView *view_;
@@ -188,7 +188,7 @@ class MainWindow : public QMainWindow {
     SaveOptionsDialog &saveCompanion();
     QFileDialog &savePicker();
     void warmSaveUi();
-    void scheduleSaveUiWarmup();
+    void startSaveFormatsWarmup();
     void fileOperation(const QString &operation);
     void operation(std::function<QImage(const QImage &)> fn, bool streaming = false);
     void effect(std::function<QImage(const QImage &)> fn);

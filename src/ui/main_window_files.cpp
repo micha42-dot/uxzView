@@ -67,33 +67,20 @@ SaveOptionsDialog &MainWindow::saveCompanion() {
     return *saveOptionsDialog_;
 }
 
-void MainWindow::scheduleSaveUiWarmup() {
-    if (saveUiWarmupScheduled_) return;
-    saveUiWarmupScheduled_ = true;
-    // The format/codec warmup always runs, and it runs at startup now, not only
-    // after the first image: QImageReader::supportedImageFormats() scans and
-    // loads every imageformats DLL, which on a cold Windows start (antivirus
-    // touching each DLL) is the single largest first-open/save cost.
-    saveFormatsWarmup_ = QtConcurrent::run([registry = registry_] {
-        auto formats = writableSaveFormats(registry);
-        (void)registry.extensions();
-        // Warm jpegli's lazy initialisation (SIMD dispatch tables, quant/
-        // Huffman tables, colour-transform + ICC path) on this background
-        // thread. Without it the FIRST PNG->JPEG export paid all of this
-        // inside the modal progress dialog and visibly stalled; every later
-        // save was instant. That is exactly the "first save slow, then
-        // suddenly instant" behaviour. Only relevant when the experimental
-        // jpegli encoder is active — Qt's writer needs no such warmup.
+void MainWindow::startSaveFormatsWarmup() {
+    if (saveFormatsWarmupStarted_) return;
+    saveFormatsWarmupStarted_ = true;
+    saveFormatsWarmup_ = QtConcurrent::run([] {
+        (void)CodecRegistry::writableExtensions();
         if (jpegliEnabled())
             (void)warmJpegEncoder();
-        return formats;
     });
-    QTimer::singleShot(150, this, &MainWindow::warmSaveUi);
 }
 
 void MainWindow::warmSaveUi() {
     if (saveUiWarmed_ || !isVisible() || activity_.busy() || QApplication::activeModalWidget()) return;
     saveUiWarmed_ = true;
+    startSaveFormatsWarmup();
     const bool wayland = QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
     if (!wayland && !savePicker_)
         savePicker().ensurePolished();
@@ -151,12 +138,6 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
         output.modified = true;
     }
     QString path = output.path;
-    if (!saveFormatsWarmup_.isFinished()) {
-        QFutureWatcher<QList<SaveFormat>> watcher;
-        watcher.setFuture(saveFormatsWarmup_);
-        waitForGuiWorker(watcher);
-    }
-    const auto formats = saveFormatsWarmup_.result();
     // One QSettings instance per save: each construction stats the registry /
     // INI file, so batch the handful of reads instead of one instance per key.
     const QSettings settings;
@@ -168,7 +149,29 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
     const bool companionEnabled = settings.value(QStringLiteral("save/companion"), true).toBool();
     const QPoint rememberedCompanionPos =
         settings.value(QStringLiteral("save/companionPos")).toPoint();
-    auto target = preferredSaveTarget(path, output.format, formats, preferOriginal, fixedFormat);
+    const bool wayland = QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
+    const auto suffixFormat = canonicalSaveFormat(QFileInfo(path).suffix().toLatin1());
+    const auto sourceFormat = output.format.isEmpty() ? suffixFormat : canonicalSaveFormat(output.format);
+    const auto requestedFormat = preferOriginal ? sourceFormat : canonicalSaveFormat(fixedFormat);
+    QList<SaveFormat> formats;
+    SaveTarget target;
+    if (!forceDialog && (requestedFormat == "png" || requestedFormat == "jpeg") &&
+        requestedFormat == sourceFormat && requestedFormat == suffixFormat && CodecRegistry::canWrite(requestedFormat)) {
+        // A direct JPEG or PNG save never needs the file dialog's format list.
+        target = {{requestedFormat, {}, {}}, path, false};
+    } else {
+        startSaveFormatsWarmup();
+        if (!saveFormatsWarmup_.isFinished()) {
+            // Construct a cold picker while the worker discovers the writers.
+            if (!wayland && (forceDialog || path.isEmpty() || requestedFormat != sourceFormat || sourceFormat != suffixFormat))
+                (void)savePicker();
+            QFutureWatcher<void> watcher;
+            watcher.setFuture(saveFormatsWarmup_);
+            waitForGuiWorker(watcher);
+        }
+        formats = writableSaveFormats();
+        target = preferredSaveTarget(path, output.format, formats, preferOriginal, fixedFormat);
+    }
     if (target.format.id.isEmpty()) { showError(IX_TEXT("Kein schreibbares Bildformat verfügbar.")); return false; }
     SaveOptions saveOptions = loadSaveOptions(target.format.id);
     bool rememberOptions = false;
@@ -181,7 +184,6 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
         QString suggested = target.suggestedPath;
         if (suggested.isEmpty()) suggested = QDir(lastDirectory)
             .filePath(QStringLiteral("Bild.") + target.format.suffix());
-        const bool wayland = QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
         std::unique_ptr<QFileDialog> embeddedPicker;
         if (wayland) {
             embeddedPicker = std::make_unique<QFileDialog>(this);

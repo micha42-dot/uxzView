@@ -4,7 +4,6 @@
 #include <QList>
 #include <QStringList>
 namespace ix {
-class CodecRegistry;
 QByteArray canonicalSaveFormat(QByteArray format);
 struct SaveFormat {
     QByteArray id;
@@ -13,7 +12,7 @@ struct SaveFormat {
     QString filter() const;
     QString suffix() const;
 };
-QList<SaveFormat> writableSaveFormats(const CodecRegistry &registry);
+QList<SaveFormat> writableSaveFormats();
 struct SaveTarget {
     SaveFormat format;
     QString suggestedPath;

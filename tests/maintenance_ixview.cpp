@@ -951,7 +951,7 @@ class MaintenanceTests : public QObject {
         // The batch output suffix must be exactly what "Save As" would suggest
         // for the canonical id, and for JPEG that is always .jpg, never an
         // alias like .jfif/.jpeg. TIFF and friends keep their first extension.
-        const auto formats = ix::writableSaveFormats(ix::CodecRegistry());
+        const auto formats = ix::writableSaveFormats();
         const auto suffixOf = [&](const QByteArray &canonicalId) {
             const auto it = std::find_if(formats.cbegin(), formats.cend(),
                                          [&](const auto &f) { return f.id == canonicalId; });

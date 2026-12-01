@@ -269,20 +269,15 @@ class QtCodec final : public ImageCodec {
                 f.read = true;
                 f.library = backend(key);
             }
-            for (const auto &ext : QImageWriter::supportedImageFormats()) {
+            for (const auto &ext : CodecRegistry::writableExtensions()) {
                 auto key = normalized(ext);
-                if (key == "pdf") continue;
                 auto &f = formats[key];
                 f.name = QString::fromLatin1(key).toUpper();
                 if (!f.extensions.contains(QString::fromLatin1(ext)))
                     f.extensions.append(QString::fromLatin1(ext));
-                f.write = key != "icns";
+                f.write = true;
                 f.library = backend(key);
             }
-            auto &jpeg = formats[QByteArray("jpeg")];
-            jpeg.name = QStringLiteral("JPEG"); jpeg.write = true;
-            for (const auto &extension : {QStringLiteral("jpg"), QStringLiteral("jpeg"), QStringLiteral("jfif")})
-                if (!jpeg.extensions.contains(extension)) jpeg.extensions.append(extension);
             return formats.values();
         }();
         auto result = cached;
@@ -331,17 +326,29 @@ ImageResult CodecRegistry::read(const QString &p, int page) const {
         }
     return {{}, IX_TEXT("Kein passender Decoder gefunden.")};
 }
+const QList<QByteArray> &CodecRegistry::writableExtensions() {
+    static const auto writers = [] {
+        auto formats = QImageWriter::supportedImageFormats();
+        formats.removeIf([](const QByteArray &extension) {
+            const auto format = normalized(extension);
+            return format == "icns" || format == "pdf";
+        });
+        for (const auto *alias : {"jpg", "jpeg", "jfif"})
+            if (!formats.contains(alias))
+                formats.append(alias);
+        return formats;
+    }();
+    return writers;
+}
 bool CodecRegistry::canWrite(const QByteArray &f) {
-    if (!PluginStore::formatEnabled(normalized(f)))
-        return false;
-    if (normalized(f) == "icns" || normalized(f) == "pdf")
-        return false;
-    if (normalized(f) == "jpeg") return true;
-    static const auto writers = QImageWriter::supportedImageFormats();
-    for (const auto &x : writers)
-        if (normalized(x) == normalized(f))
-            return true;
-    return false;
+    const auto format = normalized(f);
+    if (!PluginStore::formatEnabled(format)) return false;
+    // Both codecs are built into the supported Qt builds.
+    if (format == "jpeg" || format == "png") return true;
+    const auto &writers = writableExtensions();
+    return std::any_of(writers.cbegin(), writers.cend(), [&](const auto &extension) {
+        return normalized(extension) == format;
+    });
 }
 QStringList CodecRegistry::exportLosses(const ImageDocument &d, const QByteArray &f,
                                        const EncodeOptions *encode, std::optional<bool> transparency) {
@@ -622,7 +629,7 @@ QString CodecRegistry::openFilter() const {
 }
 QString CodecRegistry::saveFilter() const {
     QStringList filters;
-    for (const auto &f : writableSaveFormats(*this)) filters.append(f.filter());
+    for (const auto &f : writableSaveFormats()) filters.append(f.filter());
     return filters.join(QStringLiteral(";;"));
 }
 const QString &CodecRegistry::cachedSaveFilter() const {

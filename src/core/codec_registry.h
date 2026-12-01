@@ -92,6 +92,7 @@ class CodecRegistry {
     QString saveFilter() const;
     const QString &cachedSaveFilter() const;
     const QString &cachedOpenFilter() const;
+    static const QList<QByteArray> &writableExtensions();
     static bool canWrite(const QByteArray &format);
     // encode == nullptr: warn about every loss (legacy callers, batch review).
     // With options: types the user explicitly deselected are not warned about.

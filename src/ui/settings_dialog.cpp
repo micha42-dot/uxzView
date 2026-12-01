@@ -401,7 +401,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
     const auto loadSaveFormats = [this, storedFormat] {
         if (saveFormatsLoaded_) return;
         saveFormatsLoaded_ = true;
-        for (const auto &format : writableSaveFormats(CodecRegistry()))
+        for (const auto &format : writableSaveFormats())
             saveFormat_->addItem(format.label, QString::fromLatin1(format.id));
         saveFormat_->setCurrentIndex(saveFormat_->findData(QString::fromLatin1(storedFormat)));
     };

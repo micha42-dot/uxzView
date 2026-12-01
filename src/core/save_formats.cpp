@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "save_formats.h"
 #include "codec_registry.h"
+#include "plugin_store.h"
 #include <QDir>
 #include <QFileInfo>
+#include <QMap>
 #include <algorithm>
 namespace ix {
 QByteArray canonicalSaveFormat(QByteArray format) {
@@ -19,14 +21,19 @@ QString SaveFormat::filter() const {
     for (const auto &extension : extensions) patterns.append(QStringLiteral("*.") + extension);
     return label + QStringLiteral(" (") + patterns.join(QLatin1Char(' ')) + QLatin1Char(')');
 }
-QList<SaveFormat> writableSaveFormats(const CodecRegistry &registry) {
+QList<SaveFormat> writableSaveFormats() {
+    QMap<QByteArray, SaveFormat> formats;
+    for (const auto &extension : CodecRegistry::writableExtensions()) {
+        const auto id = canonicalSaveFormat(extension);
+        auto &format = formats[id];
+        format.id = id;
+        format.extensions.append(QString::fromLatin1(extension));
+    }
     QList<SaveFormat> result;
-    for (const auto &cap : registry.capabilities()) {
-        if (!cap.write || cap.extensions.isEmpty()) continue;
-        const auto id = canonicalSaveFormat(cap.extensions.first().toLatin1());
-        if (!registry.canWrite(id)) continue;
-        if (std::any_of(result.cbegin(), result.cend(), [&](const auto &entry) { return entry.id == id; })) continue;
-        result.append({id, cap.name, cap.extensions});
+    for (auto &format : formats) {
+        if (!PluginStore::formatEnabled(format.id)) continue;
+        format.label = QString::fromLatin1(format.id).toUpper();
+        result.append(std::move(format));
     }
     return result;
 }
