@@ -51,7 +51,7 @@ class ReleaseRuntimeTests(unittest.TestCase):
         # tests/output. addCleanup also removes fixtures when setUp fails.
         self.temporary = tempfile.TemporaryDirectory(prefix='uxzview-release-')
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.temporary.name).resolve()
         self.runtime = self.root / 'dist/uxzView'
         self.runtime.mkdir(parents=True)
         (self.root / 'build').mkdir()
@@ -251,7 +251,9 @@ class ReleaseRuntimeTests(unittest.TestCase):
         draft = guide.with_name('draft.md')
         draft.write_text('local draft')
         self.assertEqual(set(source_files(self.root)), {*(self.root / name for name in PUBLIC_FILES), public, guide})
-        self.assertEqual(set(documentation_files(self.root)) & {public, guide, notes, draft}, {guide})
+        # Exercise an alternate root spelling even on hosts without Windows short paths.
+        root_alias = guide.parent / '..'
+        self.assertEqual(set(documentation_files(root_alias)) & {public, guide, notes, draft}, {guide})
 
     def test_git_selection_uses_committed_file_list(self):
         def git(*args):

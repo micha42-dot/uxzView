@@ -95,6 +95,7 @@ def source_files(root=ROOT):
 
 def documentation_files(root=ROOT):
     """Use the same privacy rules for shipped documentation and source archives."""
+    root = root.resolve()
     for path in source_files(root):
         relative = path.relative_to(root)
         # Root image assets explicitly selected by the public policy accompany
