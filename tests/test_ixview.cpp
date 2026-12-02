@@ -4506,6 +4506,8 @@ class IxTests : public QObject {
         auto restore =
             qScopeGuard([native] { QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, native); });
         bool submitted = false;
+        bool savingOriginal = false;
+        QString acceptedPath;
         int overwriteQuestions = 0;
         QString dialogError;
         QElapsedTimer deadline;
@@ -4518,16 +4520,23 @@ class IxTests : public QObject {
             if (auto *message = qobject_cast<QMessageBox *>(modal)) {
                 if (!dialogError.isEmpty()) {
                     message->reject();
-                } else if (auto *yes = message->button(QMessageBox::Yes)) {
+                } else if (savingOriginal && message->button(QMessageBox::Yes) &&
+                           message->text().contains(source)) {
                     ++overwriteQuestions;
-                    yes->click();
+                    message->button(QMessageBox::Yes)->click();
                 } else {
+                    dialogError = QStringLiteral("Unexpected save message: %1").arg(message->text());
                     message->reject();
                 }
             } else if (auto *dialog = qobject_cast<QFileDialog *>(modal)) {
-                if (!submitted) {
+                if (!dialogError.isEmpty()) {
+                    dialog->reject();
+                } else if (!submitted) {
                     submitted = true;
-                    QVERIFY(ix::test::submitSavePath(*dialog, target));
+                    connect(dialog, &QFileDialog::fileSelected, &timer,
+                            [&](const QString &path) { acceptedPath = path; });
+                    if (!ix::test::submitSavePath(*dialog, target))
+                        dialogError = QStringLiteral("The save chooser did not select %1").arg(target);
                 }
             } else if (auto *dialog = qobject_cast<QDialog *>(modal);
                        dialog && !qobject_cast<QProgressDialog *>(modal)) {
@@ -4538,12 +4547,16 @@ class IxTests : public QObject {
         });
         timer.start(20);
         window.dispatch(QStringLiteral("saveAs"));
-        QVERIFY2(QFileInfo::exists(target), qPrintable(dialogError));
+        QVERIFY2(dialogError.isEmpty(), qPrintable(dialogError));
+        QVERIFY(submitted);
+        QCOMPARE(acceptedPath, target);
+        QCOMPARE(QImage(target).size(), window.document().pixels.size());
         QCOMPARE(window.document().path, source);
         QVERIFY(window.document().modified);
         QCOMPARE(ix::sha256File(source), originalHash);
         // The export must not have replaced the open file, so a plain Save now
         // writes the edits back into the original (one overwrite confirmation).
+        savingOriginal = true;
         window.dispatch(QStringLiteral("save"));
         timer.stop();
         QVERIFY2(dialogError.isEmpty(), qPrintable(dialogError));

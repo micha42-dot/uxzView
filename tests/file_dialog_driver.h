@@ -11,8 +11,10 @@ inline bool submitSavePath(QFileDialog &dialog, const QString &path) {
         editor->setCompleter(nullptr);
         editor->clearFocus();
         dialog.selectFile(path);
+        // Confirm the verified selection in the same GUI turn. Changing folders
+        // can queue model updates that would run before a queued accept().
         if (dialog.selectedFiles() == QStringList{path})
-            return QMetaObject::invokeMethod(&dialog, "accept", Qt::QueuedConnection);
+            return QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection);
     }
     dialog.reject();
     return false;
