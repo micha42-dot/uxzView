@@ -264,7 +264,7 @@ Workers receive captured value inputs and must not dereference widgets or implic
 
 `SlideshowController` owns sequencing; permission to advance remains with `MainWindow` and `DocumentActivity`. `FileOperations` owns direct file changes; pixel history remains in DocumentHistory.
 
-`core/file_revision.*` owns native file identity and timestamp precision independently of preview caches. `CodecRegistry::save` captures or accepts an expected destination revision, validates it before encoding and again before `QSaveFile::commit`. The UI retains that revision across its output warnings. Empty expected revisions require absence; omitted expectations capture the current target. These checks narrow external-write races but are not an atomic filesystem compare-and-swap.
+`core/file_revision.*` owns native file identity and timestamp precision independently of preview caches. `CodecRegistry::save` captures or accepts an expected destination revision and validates it before encoding and publication. The UI retains that revision across its output warnings. Empty revisions publish a staged file with an atomic no-replace operation. Existing files use `QSaveFile` after the final revision check. The check and replacement of an existing file remain separate filesystem operations.
 
 Identity is size, native-precision mtime, device and inode (NTFS also carries its
 change time). macOS deliberately leaves **ctime** out: the system moves it for
@@ -338,10 +338,10 @@ Library dialogs own an immutable input-list copy. Initial catalog snapshots load
 asynchronously and publish only into the live dialog; read tasks capture the
 catalog path by value and can finish safely after a closed dialog disconnects.
 Annotations run value-captured storage work; the index worker returns its updated
-snapshot. Neither path reparses catalog JSON on the GUI thread. Controls wait for
-the first snapshot and reject reentrant catalog jobs. Preview work stays limited
-to visible rows. The old eager whole-folder thumbnail dialog has no callers and
-has been removed.
+snapshot. Controls wait for the first snapshot and reject reentrant catalog jobs.
+The list model applies filters without rebuilding image items. Rows that remain
+visible keep their selection. The dialog displays catalog read errors and keeps
+a bounded preview cache for thumbnails requested by the viewport.
 
 `ui/worker_wait.h` joins GUI-owned work through an event loop that keeps paints,
 timers and user input alive. Reentrancy is covered by DocumentActivity (commands
@@ -582,8 +582,8 @@ history extraction, result lifetime measurements and remaining coordination work
 Lossless JPEG transformation now accepts source/destination revisions spanning
 chooser/worker scheduling, and checks them before transformation and publication.
 Page extraction passes an explicit empty target revision, requiring absence even
-if another process creates a file after its initial existence check. These checks
-narrow races; QSaveFile publication is still not a filesystem compare-and-swap.
+if another process creates a file after its initial existence check. An atomic
+no-replace publication also enforces that requirement after the final check.
 
 ### Direct batch execution and reporting
 

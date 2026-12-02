@@ -20,6 +20,8 @@ class PreviewService : public QObject {
     ~PreviewService() override;
     void request(const QString &path, QSize bounds, int generation);
     void request(const QString &path, QSize bounds, int generation, int priority);
+    // Replace the visible window in nearest-first order, retaining overlapping decodes.
+    void setVisiblePaths(const QStringList &paths, QSize bounds, int generation);
     void cancel();
   signals:
     void ready(QString path, QImage image, int generation);
@@ -27,10 +29,15 @@ class PreviewService : public QObject {
   private:
     struct Request { QString path; QSize bounds; int generation, priority; };
     QQueue<Request> pending_;
-    int running_ = 0;
+    struct Active {
+        explicit Active(Request value) : request(std::move(value)), generation(request.generation) {}
+        Request request;
+        std::atomic_int generation;
+        std::atomic_bool cancelled{false};
+    };
+    QList<std::shared_ptr<Active>> active_;
     void startNext();
     QThreadPool pool_;
-    std::shared_ptr<std::atomic_bool> cancelled_;
 };
 class ImageLoadCache {
   public:

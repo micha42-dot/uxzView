@@ -4,6 +4,7 @@
 #include "image_geometry.h"
 #include "batch_memory.h"
 #include "file_operations.h"
+#include "image_storage.h"
 #include "preview_service.h"
 #include "processing.h"
 #include <QBuffer>
@@ -29,18 +30,37 @@ void checkCancel(const std::atomic_bool &cancel) {
     if (cancel.load())
         throw std::runtime_error("Abgebrochen.");
 }
+BatchMemoryGate &pipelineMemory() {
+    static BatchMemoryGate memory(imageMemoryLimit(), &ImageLoadCache::retainedBytes);
+    return memory;
+}
+bool hasImageWatermarks(const PipelineProfile &profile) {
+    return std::any_of(profile.steps.cbegin(), profile.steps.cend(), [](const auto &step) {
+        return step.type == QStringLiteral("watermark") &&
+               !step.parameters.value(QStringLiteral("image")).toString().isEmpty();
+    });
+}
 QHash<QString, QImage> loadResources(const PipelineProfile &profile, const QHash<QString, QString> &expected,
-                                     const std::atomic_bool &cancel, bool requireReview = false) {
+                                     const std::atomic_bool &cancel, bool requireReview = false,
+                                     qint64 resident = 0) {
     QHash<QString, QImage> resources;
+    const auto limit = imageMemoryLimit();
+    const auto overBudget = [] {
+        throw std::runtime_error("Wasserzeichen überschreitet das Bildspeicherlimit.");
+    };
     for (const auto &step : profile.steps) {
         checkCancel(cancel);
         const auto path = step.parameters.value(QStringLiteral("image")).toString();
         if (step.type != QStringLiteral("watermark") || path.isEmpty() || resources.contains(path))
             continue;
         QFile file(path);
-        if (!file.open(QIODevice::ReadOnly) || file.size() > 64 * 1024 * 1024)
+        if (!file.open(QIODevice::ReadOnly) || file.size() > 64 * MiB)
             throw std::runtime_error("Wasserzeichen fehlt oder ist größer als 64 MiB.");
-        auto bytes = file.readAll();
+        if (file.size() > limit - resident) overBudget();
+        auto bytes = file.read(std::min(64 * MiB, limit - resident) + 1);
+        if (file.error() != QFileDevice::NoError || bytes.size() > 64 * MiB)
+            throw std::runtime_error("Wasserzeichen fehlt oder ist größer als 64 MiB.");
+        if (bytes.size() > limit - resident) overBudget();
         checkCancel(cancel);
         const auto hash =
             QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
@@ -51,12 +71,20 @@ QHash<QString, QImage> loadResources(const PipelineProfile &profile, const QHash
         buffer.open(QIODevice::ReadOnly);
         QImageReader reader(&buffer);
         reader.setAutoTransform(true);
-        if (reader.size().isValid() && !safeSize(reader.size()))
-            throw std::runtime_error("Wasserzeichen überschreitet das Bildspeicherlimit.");
+        const auto size = reader.size();
+        auto format = reader.imageFormat();
+        if (format == QImage::Format_Invalid) format = QImage::Format_RGBA32FPx4;
+        const auto decoded = std::max(imageBufferBytes(size, format), imageBufferBytes(size.transposed(), format));
+        const auto available = limit - resident - bytes.size();
+        if (!safeSize(size) || decoded < 0 || decoded > available ||
+            (reader.transformation() != QImageIOHandler::TransformationNone && decoded > available / 2))
+            overBudget();
         auto image = reader.read();
         checkCancel(cancel);
         if (image.isNull() || !safeSize(image.size(), std::max(8, image.depth() / 8)))
             throw std::runtime_error("Wasserzeichen-Bild konnte nicht gelesen werden.");
+        if (image.sizeInBytes() > available) overBudget();
+        resident += image.sizeInBytes();
         resources.insert(path, std::move(image));
     }
     return resources;
@@ -219,6 +247,9 @@ PipelinePreview BatchPipeline::preview(const PipelineJob &job, const QString &pa
     PipelinePreview out;
     try {
         checkCancel(cancel);
+        const auto lease = hasImageWatermarks(job.profile) ? pipelineMemory().acquire(imageMemoryLimit(), cancel)
+                                                           : BatchMemoryGate::Lease{};
+        checkCancel(cancel);
         CodecRegistry registry;
         auto read = registry.read(path);
         checkCancel(cancel);
@@ -231,7 +262,8 @@ PipelinePreview BatchPipeline::preview(const PipelineJob &job, const QString &pa
         auto resources = loadResources(job.profile,
                                        reviewedPlan.isEmpty() ? QHash<QString, QString>()
                                                               : reviewedPlan.first().resourceHashes,
-                                       cancel, !reviewedPlan.isEmpty());
+                                       cancel, !reviewedPlan.isEmpty(),
+                                       imageIsFileBacked(read.document.pixels) ? 0 : read.document.pixels.sizeInBytes());
         auto image = transform(std::move(read.document), job.profile, cancel, job.allowLoss, &resources);
         out.resultSize = image.pixels.size();
         const auto previewRoot = job.cacheRoot.isEmpty()
@@ -285,10 +317,14 @@ QList<PipelineFile> BatchPipeline::run(const PipelineJob &job, const QList<Pipel
     // resources or constructing codecs/threads for an empty workload.
     if (!eligible) return plan;
     std::vector<PipelineFile> results(plan.begin(), plan.end());
+    // Keep the shared resource cache reserved for this run. Its workers use
+    // a separate gate for the RAM that remains, so they never wait on their own lease.
+    const bool usesResources = hasImageWatermarks(job.profile);
+    const auto resourceLease = usesResources ? pipelineMemory().acquire(imageMemoryLimit(), cancel)
+                                             : BatchMemoryGate::Lease{};
     QHash<QString, QImage> resources;
     try {
-        if (plan.isEmpty())
-            return {};
+        checkCancel(cancel);
         resources = loadResources(job.profile, plan.first().resourceHashes, cancel, true);
         for (const auto &entry : plan)
             if (entry.resourceHashes != plan.first().resourceHashes)
@@ -300,12 +336,11 @@ QList<PipelineFile> BatchPipeline::run(const PipelineJob &job, const QList<Pipel
         return failed;
     }
     std::atomic_int next = 0, done = 0;
-    // Shared by simultaneous batch runs. Reserve before decoding and keep the
-    // lease until pixels and export temporaries have been released. No GUI wait.
-    static BatchMemoryGate memory(imageMemoryLimit(), &ImageLoadCache::retainedBytes);
     qint64 resourceBytes = 0;
     for (const auto &image : resources)
-        resourceBytes += std::min(image.sizeInBytes(), qsizetype(imageMemoryLimit() - resourceBytes));
+        resourceBytes += image.sizeInBytes();
+    BatchMemoryGate resourceRunMemory(imageMemoryLimit() - resourceBytes, &ImageLoadCache::retainedBytes);
+    auto &memory = usesResources ? resourceRunMemory : pipelineMemory();
     const int threads = std::min(int(eligible), std::clamp(job.parallelism, 1, 4));
     std::vector<std::thread> workers;
     auto joinWorkers = qScopeGuard([&] {
@@ -338,7 +373,6 @@ QList<PipelineFile> BatchPipeline::run(const PipelineJob &job, const QList<Pipel
                             estimate = std::max(estimate, estimatedPipelineMemory(size.transposed(), format,
                                 job.profile, imageMemoryLimit()));
                         }
-                        estimate += std::min(resourceBytes, imageMemoryLimit() - estimate);
                         const auto lease = memory.acquire(estimate, cancel);
                         if (!lease) throw std::runtime_error("Abgebrochen.");
                         checkCancel(cancel);
@@ -361,7 +395,7 @@ QList<PipelineFile> BatchPipeline::run(const PipelineJob &job, const QList<Pipel
                                 return QStringLiteral("Quelle wurde während der Verarbeitung verändert.");
                             return QString();
                         };
-                        if (!entry.targetHash.isEmpty() && sha256File(entry.output) != entry.targetHash)
+                        if (!entry.targetHash.isEmpty() && sha256File(entry.output, &cancel) != entry.targetHash && !cancel.load())
                             entry.error = QStringLiteral("Zielinhalt wurde seit der Vorschau verändert. Bitte den Plan neu prüfen.");
                         else if (const auto error = beforeCommit(); !error.isEmpty()) entry.error = error;
                         else entry.error = registry.save(image, entry.output, format,

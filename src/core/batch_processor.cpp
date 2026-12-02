@@ -4,11 +4,13 @@
 #include "image_geometry.h"
 #include "file_operations.h"
 #include "file_revision.h"
+#include "save_formats.h"
 #include "save_options.h"
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QSet>
+#include <algorithm>
 #include <optional>
 namespace ix {
 void BatchFileChanges::add(const BatchEntry &entry) {
@@ -68,6 +70,15 @@ QList<BatchEntry> BatchProcessor::run(const BatchOptions &o, const std::atomic_b
                                       const std::function<void(int, int)> &progress) {
     std::optional<CodecRegistry> registry;
     if (!o.renameOnly) registry.emplace();
+    const auto format = canonicalSaveFormat(o.format);
+    auto suffix = QString::fromLatin1(format);
+    if (!o.renameOnly) {
+        const auto formats = writableSaveFormats();
+        const auto writer = std::find_if(formats.cbegin(), formats.cend(),
+                                         [&](const auto &candidate) { return candidate.id == format; });
+        if (writer != formats.cend()) suffix = writer->suffix();
+    }
+    const bool optimizeSize = o.targetBytes > 0 && saveCapabilities(format).targetSize;
     std::optional<FileOperations::CatalogBatch> catalogBatch;
     if (o.renameOnly) catalogBatch.emplace();
     FileOperations operations({}, {}, catalogBatch ? &*catalogBatch : nullptr);
@@ -80,7 +91,7 @@ QList<BatchEntry> BatchProcessor::run(const BatchOptions &o, const std::atomic_b
         if (cancel.load())
             break;
         BatchEntry e{o.inputs[i], {}, {}};
-        const auto ext = o.renameOnly ? QFileInfo(e.input).suffix() : QString::fromLatin1(o.format);
+        const auto ext = o.renameOnly ? QFileInfo(e.input).suffix() : suffix;
         auto name = outputName(e.input, o.namePattern, o.start + i, ext);
         if (name.isEmpty()) {
             e.error = QStringLiteral("Ungültiges Namensmuster.");
@@ -104,9 +115,13 @@ QList<BatchEntry> BatchProcessor::run(const BatchOptions &o, const std::atomic_b
                     if (!image.ok())
                         e.error = image.error;
                     else {
-                        if (o.resizeTo.isValid()) {
+                        const auto original = image.document.pixels.size();
+                        auto bounds = original;
+                        if (o.resizeTo.width() > 0) bounds.setWidth(std::min(original.width(), o.resizeTo.width()));
+                        if (o.resizeTo.height() > 0) bounds.setHeight(std::min(original.height(), o.resizeTo.height()));
+                        if (bounds != original) {
                             ResizeOptions resize;
-                            resize.size = fitPixelSize(image.document.pixels.size(), o.resizeTo);
+                            resize.size = fitPixelSize(original, bounds);
                             resize.dpi = image.document.dpiX();
                             try {
                                 image.document.pixels = resample(image.document.pixels, resize, &cancel);
@@ -119,11 +134,9 @@ QList<BatchEntry> BatchProcessor::run(const BatchOptions &o, const std::atomic_b
                             // Per-image target-size optimization: never reuse a
                             // quality value across different images.
                             int quality = std::clamp(o.quality, 0, 100);
-                            if (o.targetBytes > 0 && (o.format == "jpeg" || o.format == "webp" ||
-                                                      o.format == "avif" || o.format == "heif" ||
-                                                      o.format == "heic")) {
+                            if (optimizeSize) {
                                 SaveOptions probe;
-                                probe.format = o.format;
+                                probe.format = format;
                                 probe.quality = quality;
                                 probe.targetSizeEnabled = true;
                                 probe.targetBytes = o.targetBytes;
@@ -136,7 +149,7 @@ QList<BatchEntry> BatchProcessor::run(const BatchOptions &o, const std::atomic_b
                                 }
                             }
                             if (e.error.isEmpty())
-                                e.error = registry->save(image.document, e.output, o.format, quality,
+                                e.error = registry->save(image.document, e.output, format, quality,
                                                          o.allowLoss, QString(), [&] {
                                                              if (cancel.load())
                                                                  return QStringLiteral("Abgebrochen.");

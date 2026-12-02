@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <QDateTime>
 #include <QString>
 namespace ix {
 // Identity and native timestamp precision, independent of image decoding/caches.
@@ -7,4 +8,10 @@ namespace ix {
 // xattr updates (LaunchServices, quarantine/macl, File Provider), which made
 // unchanged files look modified mid-read. See the note in the implementation.
 QString imageFileKey(const QString &path);
+struct ImageFileState {
+    QString revision;
+    QDateTime modified;
+    qint64 bytes = 0;
+};
+ImageFileState observeImageFile(const QString &path);
 } // namespace ix

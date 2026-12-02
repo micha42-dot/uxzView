@@ -3,6 +3,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
+#include <atomic>
 namespace ix {
 class PluginStore {
   public:
@@ -14,7 +15,8 @@ class PluginStore {
     QStringList disabledFormats() const;
     static QJsonArray builtins();
     static QString compatibility(const QJsonObject &manifest);
-    QString install(const QByteArray &package, const QString &expectedSha256 = {});
+    QString install(const QByteArray &package, const QString &expectedSha256 = {},
+                    const std::atomic_bool *cancel = nullptr);
     QString setEnabled(const QString &id, bool enabled);
     QString setBuiltinEnabled(const QStringList &formats, bool enabled);
     static void prepareStartup();

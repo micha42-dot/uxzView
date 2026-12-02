@@ -4,6 +4,7 @@
 #include "image_storage.h"
 #include "image_export_policy.h"
 #include "apng_codec.h"
+#include "file_operations.h"
 #include "file_revision.h"
 #include "localization.h"
 #include "plugin_store.h"
@@ -20,7 +21,6 @@
 #include <QImageReader>
 #include <QImageWriter>
 #include <QPainter>
-#include <QSaveFile>
 #include <QSet>
 #include <QMap>
 #include <QLibrary>
@@ -419,26 +419,14 @@ QString CodecRegistry::saveWithOptions(const ImageDocument &document, const QStr
     if (!regularTarget()) return changedTarget();
     if (current != authorized)
         return changedTarget();
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly))
-        return file.errorString();
-    if (const auto error = encodeImage(document, file, format, encode); !error.isEmpty()) {
-        file.cancelWriting();
-        return error;
-    }
-    if (beforeCommit) {
-        const auto error = beforeCommit();
-        if (!error.isEmpty()) { file.cancelWriting(); return error; }
-    }
-    // Encoding/metadata work can take time. Never publish over an intervening
-    // rewrite, creation or deletion. QSaveFile discards the staged output.
-    if (!regularTarget() || targetRevision() != authorized) {
-        file.cancelWriting();
-        return changedTarget();
-    }
-    if (!file.commit())
-        return file.errorString();
-    return {};
+    return writeAtomically(path, !authorized.isEmpty(),
+        [&](QIODevice &file) { return encodeImage(document, file, format, encode); }, [&] {
+            if (beforeCommit) {
+                const auto error = beforeCommit();
+                if (!error.isEmpty()) return error;
+            }
+            return regularTarget() && targetRevision() == authorized ? QString() : changedTarget();
+        });
 }
 namespace {
 QString checkEncodeLimits(const QImage &pixels, const QByteArray &format, bool streaming, bool jpegli) {
@@ -497,10 +485,12 @@ CodecRegistry::PreparedEncode CodecRegistry::prepareEncodePixels(const QImage &p
         // instead of allocating per row; on allocation failure fall back to
         // the row-by-row path below. Same pixels either way.
         QImage premultiplied;
-        try { premultiplied = output.convertToFormat(QImage::Format_ARGB32_Premultiplied); }
-        catch (const std::exception &) { premultiplied = QImage(); }
-        if (premultiplied.isNull())
-            premultiplied = QImage();
+        const auto resident = (imageIsFileBacked(output) ? 0 : output.sizeInBytes()) +
+                              (imageIsFileBacked(flat) ? 0 : flat.sizeInBytes());
+        if (flat.sizeInBytes() <= imageMemoryLimit() - resident) {
+            try { premultiplied = output.convertToFormat(QImage::Format_ARGB32_Premultiplied); }
+            catch (const std::bad_alloc &) { /* Use the row path. */ }
+        }
         for (int y=0; y<output.height(); ++y) {
             const QRgb *source = nullptr;
             QImage rowPremultiplied;

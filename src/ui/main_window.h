@@ -15,6 +15,7 @@
 #include <QFutureWatcher>
 #include <QJsonObject>
 #include <QMainWindow>
+#include <QSettings>
 #include <QThreadPool>
 #include <QTimer>
 #include <functional>
@@ -101,6 +102,7 @@ class MainWindow : public QMainWindow {
     QActionGroup *viewFitActions_ = nullptr;
     QString windowFitCommand_;
     QJsonObject menuData_;
+    QSettings menuSettings_;
     QStringList files_;
     int fileIndex_ = -1;
     DocumentHistory history_;
@@ -161,12 +163,13 @@ class MainWindow : public QMainWindow {
     QString watchedFolder_;
     void buildMenus();
     void populateMenu(QMenu *, const QJsonObject &);
-    void populateCropMenu(QMenu *);
+    void populateCropMenu(QMenu *, const QStringList &customRatios);
     void buildToolbar();
     void showKeyboardHelp();
     void refreshState();
     void syncFitActions();
     void updateStatus();
+    void updateSelectionStatus();
     // The status message area names the running transaction, so a blocked
     // window never looks idle and rejected input explains itself.
     QString busyHint() const;
@@ -204,7 +207,7 @@ class MainWindow : public QMainWindow {
     void commitZoomEdit();
     void startSlideshow(bool showDialog);
     void updateRecent(const QString &key, const QString &path);
-    void recentMenu(QMenu *, const QString &key);
+    void recentMenu(QMenu *, const QStringList &paths);
     void showError(const QString &error);
     void stopAnimation();
     void displayCurrent();

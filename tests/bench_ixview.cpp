@@ -19,6 +19,7 @@
 #include "ui/appearance.h"
 #include "ui/platform_support.h"
 #include "ui/preview_strip.h"
+#include "ui/settings_dialog.h"
 #include "ui/slideshow_controller.h"
 #include "ui/worker_wait.h"
 #include <QElapsedTimer>
@@ -43,6 +44,68 @@
 #include <psapi.h>
 #endif
 namespace {
+QJsonObject profileMenusAndSettings() {
+    QTemporaryDir profile;
+    if (!profile.isValid()) return {{QStringLiteral("error"), profile.errorString()}};
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profile.path());
+    QSettings settings;
+    QStringList recent, ratios;
+    for (int i = 1; i <= 15; ++i) {
+        recent.append(profile.filePath(QStringLiteral("%1.png").arg(i)));
+        ratios.append(QStringLiteral("%1:17").arg(i));
+    }
+    settings.setValue(QStringLiteral("files/recent"), recent);
+    settings.setValue(QStringLiteral("crop/customRatios"), ratios);
+    // Include keys the settings dialog does not own, as in a populated profile.
+    for (int i = 0; i < 500; ++i)
+        settings.setValue(QStringLiteral("external/entry%1").arg(i), i);
+    settings.sync();
+    ix::MainWindow window;
+    QJsonObject report;
+    QElapsedTimer timer;
+    for (const auto &name : {QStringLiteral("recent"), QStringLiteral("cropAspectMenu")}) {
+        auto *menu = window.findChild<QMenu *>(name);
+        if (!menu) return {{QStringLiteral("error"), name}};
+        menu->aboutToShow();
+        timer.start();
+        for (int i = 0; i < 1000; ++i) menu->aboutToShow();
+        report.insert(name + QStringLiteral("_us_per_prepare"), timer.nsecsElapsed() / 1e6);
+    }
+    QJsonArray accepts, opens;
+    for (int i = 0; i < 11; ++i) {
+        timer.start();
+        ix::SettingsDialog dialog(nullptr, profile.path());
+        dialog.show();
+        QApplication::processEvents();
+        if (i) opens.append(timer.nsecsElapsed() / 1e6);
+        auto *ok = dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+        timer.start();
+        ok->click();
+        const auto ms = timer.nsecsElapsed() / 1e6;
+        if (dialog.result() != QDialog::Accepted) return {{QStringLiteral("error"), QStringLiteral("accept")}};
+        if (i) accepts.append(ms);
+    }
+    report.insert(QStringLiteral("settings_accept_ms"), accepts);
+    report.insert(QStringLiteral("settings_open_ms"), opens);
+    const auto path = profile.filePath(QStringLiteral("drag.png"));
+    QImage input(640, 480, QImage::Format_RGB32);
+    input.fill(Qt::white);
+    if (!input.save(path)) return {{QStringLiteral("error"), path}};
+    window.openPath(path);
+    if (!QTest::qWaitFor([&] { return !window.isBusy() && window.document().path == path; }))
+        return {{QStringLiteral("error"), QStringLiteral("load")}};
+    auto *view = window.findChild<ix::ImageView *>();
+    view->setSelection({1, 1, 120, 80});
+    QJsonArray drags;
+    for (int sample = 0; sample < 10; ++sample) {
+        timer.start();
+        for (int i = 0; i < 1000; ++i) view->setSelection({i % 200, 1, 120, 80});
+        drags.append(timer.nsecsElapsed() / 1e6); // Microseconds per update, excluding paint.
+    }
+    report.insert(QStringLiteral("selection_move_us"), drags);
+    return report;
+}
 QJsonObject profileReaderInput(const QString &path) {
     QJsonArray samples;
     QByteArray expectedHash;
@@ -1645,6 +1708,13 @@ int main(int argc, char **argv) {
     QCoreApplication::setApplicationName(QStringLiteral("Isolated"));
     ix::configureDesktopAppearance();
     QApplication::setStyle(QStyleFactory::create(QStringLiteral("windows")));
+    if (app.arguments().contains(QStringLiteral("--profile-menus-settings"))) {
+        const auto report = profileMenusAndSettings();
+        QFile output(app.arguments().value(1));
+        if (!output.open(QIODevice::WriteOnly)) return 4;
+        output.write(QJsonDocument(report).toJson());
+        return report.contains(QStringLiteral("error")) ? 5 : 0;
+    }
     if(app.arguments().contains(QStringLiteral("--profile-native-sharpen"))) {
         const auto report=profileNativeSharpen(QImage::Format(app.arguments().value(3).toInt()),
             {app.arguments().value(4).toInt(),app.arguments().value(5).toInt()});

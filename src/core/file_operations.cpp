@@ -4,11 +4,17 @@
 #include "image_catalog.h"
 #include "localization.h"
 #include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QMutex>
+#include <QSaveFile>
+#include <QScopeGuard>
 #include <QTemporaryDir>
-#ifdef Q_OS_UNIX
+#include <QUuid>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#elif defined(Q_OS_UNIX)
 #include <cerrno>
 #include <cstdio>
 #include <fcntl.h>
@@ -26,7 +32,7 @@ bool occupied(const QString &path) {
     return info.exists() || info.isSymLink();
 }
 #ifdef Q_OS_UNIX
-bool renameNoReplace(const QString &from, const QString &to, int &error) {
+bool renameNoReplace(const QString &from, const QString &to, int &error, bool removeLinkedSource = true) {
     const auto source = QFile::encodeName(from), target = QFile::encodeName(to);
 #if defined(Q_OS_LINUX) && defined(SYS_renameat2)
     if (::syscall(SYS_renameat2, AT_FDCWD, source.constData(), AT_FDCWD, target.constData(), RENAME_NOREPLACE) == 0)
@@ -43,7 +49,7 @@ bool renameNoReplace(const QString &from, const QString &to, int &error) {
     // link() publishes only an absent name. An unlink failure leaves both names
     // and an error rather than risking removal of a concurrently replaced name.
     if (::link(source.constData(), target.constData()) != 0) { error = errno; return false; }
-    if (::unlink(source.constData()) == 0) return true;
+    if (!removeLinkedSource || ::unlink(source.constData()) == 0) return true;
     error = errno;
     return false;
 }
@@ -68,6 +74,49 @@ bool moveNoReplace(const QString &from, const QString &to, const QString &revisi
     return QFile::rename(from, to);
 #endif
 }
+}
+QString writeAtomically(const QString &target, bool replace,
+                        const std::function<QString(QIODevice &)> &write,
+                        const std::function<QString()> &verify) {
+    if (replace) {
+        QSaveFile staged(target);
+        if (!staged.open(QIODevice::WriteOnly)) return staged.errorString();
+        if (const auto error = write(staged); !error.isEmpty()) return error;
+        if (const auto error = verify(); !error.isEmpty()) return error;
+        return staged.commit() ? QString() : staged.errorString();
+    }
+
+    const QFileInfo destination(target);
+    const auto path = destination.absoluteFilePath();
+    QFile staged(destination.dir().absoluteFilePath(QStringLiteral(".uxzview-save-") +
+                 QUuid::createUuid().toString(QUuid::WithoutBraces)));
+    if (!staged.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return staged.errorString();
+    const auto cleanup = qScopeGuard([&] { staged.remove(); });
+    if (const auto error = write(staged); !error.isEmpty()) return error;
+    if (!staged.flush()) return staged.errorString();
+    staged.close();
+    if (const auto error = verify(); !error.isEmpty()) return error;
+#ifdef Q_OS_WIN
+    const auto extendedPath = [](const QString &name) {
+        const auto native = QDir::toNativeSeparators(QDir::cleanPath(name));
+        if (native.startsWith(QStringLiteral("\\\\?\\"))) return native;
+        if (native.startsWith(QStringLiteral("\\\\"))) return QStringLiteral("\\\\?\\UNC\\") + native.mid(2);
+        return QStringLiteral("\\\\?\\") + native;
+    };
+    const auto from = extendedPath(staged.fileName());
+    const auto to = extendedPath(path);
+    const bool published = MoveFileExW(reinterpret_cast<LPCWSTR>(from.utf16()),
+                                      reinterpret_cast<LPCWSTR>(to.utf16()), MOVEFILE_WRITE_THROUGH);
+#elif defined(Q_OS_UNIX)
+    int error = 0;
+    const bool published = renameNoReplace(staged.fileName(), path, error, false);
+#else
+    const bool published = false;
+#endif
+    if (published) return {};
+    if (occupied(path))
+        return IX_TEXT("Die Zieldatei wurde inzwischen verändert. Bitte vor dem Speichern erneut prüfen.");
+    return IX_TEXT("Dateioperation fehlgeschlagen.");
 }
 struct FileOperations::CatalogBatch::State {
     QMutexLocker<QRecursiveMutex> guard{&operationMutex};

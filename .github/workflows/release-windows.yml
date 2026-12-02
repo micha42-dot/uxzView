@@ -3,23 +3,24 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag matching CMakeLists.txt (for example v0.5.4)
+        description: Existing version tag matching CMakeLists.txt (for example v0.6.0)
         required: true
         type: string
 permissions:
   contents: read
 jobs:
-  release:
+  build:
     runs-on: windows-2022
-    permissions:
-      contents: write
+    outputs:
+      tag_commit: ${{ steps.version.outputs.tag_commit }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
       - name: Validate version tag
+        id: version
         shell: pwsh
         env:
           RELEASE_TAG: ${{ inputs.tag }}
@@ -29,17 +30,18 @@ jobs:
           $tagCommit = git rev-parse "refs/tags/$env:RELEASE_TAG^{commit}"
           if ($LASTEXITCODE -ne 0) { throw 'Existing tag required' }
           if ($tagCommit -ne (git rev-parse HEAD)) { throw 'Tag and checkout differ' }
-      - uses: actions/setup-python@v7.1.0
+          "tag_commit=$tagCommit" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
-      - uses: actions/cache@v6.1.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .deps/cache
           key: windows-sdk-${{ hashFiles('scripts/sdk-lock.json', 'scripts/native-sources-lock.json') }}
       - name: Build, test and prepare Windows assets
         shell: pwsh
         run: ./scripts/prepare_release.ps1 -BootstrapSDK
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-release-candidate
           path: |
@@ -53,13 +55,26 @@ jobs:
             dist/tools/uxzView-tools.json
             dist/tools/uxzView-tools-SHA256SUMS.txt
           if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-release-candidate
+          path: dist
       - name: Create draft with Windows binary and source assets
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_COMMIT: ${{ needs.build.outputs.tag_commit }}
           GH_REPO: ${{ github.repository }}
         run: |
+          $currentCommit = gh api "repos/$env:GH_REPO/commits/$env:RELEASE_TAG" --jq .sha
+          if ($LASTEXITCODE -ne 0 -or $currentCommit -cne $env:RELEASE_COMMIT) { throw 'Release tag moved after the build' }
           $assets = @('dist/uxzView-win64.zip', 'dist/uxzView-source.zip', 'dist/SOURCES.md', 'dist/dependency-sources.json', 'dist/SHA256SUMS.txt')
           $assets += @(Get-ChildItem -LiteralPath dist/tools -File | Where-Object { $_.Extension -eq '.ixtool' -or $_.Name -in @('uxzView-tools.json', 'uxzView-tools-SHA256SUMS.txt') } | ForEach-Object { $_.FullName })
           gh release create $env:RELEASE_TAG @assets --verify-tag --draft --title "üxzView $env:RELEASE_TAG" --notes-file dist/release-notes.md

@@ -4,8 +4,12 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+class QIODevice;
 namespace ix {
 QString sha256File(const QString &path, const std::atomic_bool *cancel = nullptr);
+QString writeAtomically(const QString &target, bool replace,
+                        const std::function<QString(QIODevice &)> &write,
+                        const std::function<QString()> &verify);
 class FileOperations {
   public:
     // Construct/use/commit/destroy on the same worker. Serializes process-local

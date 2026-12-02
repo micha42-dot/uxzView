@@ -106,6 +106,8 @@ def main():
             native('native-maintenance-test-results', [], engine='ixview_maintenance_tests')
             for scale in ('1', '1.25', '1.5', '2'):
                 native(f'native-ui-quality-scale-{scale}', [], scale, engine='ixview_ui_quality_tests')
+                native(f'native-save-layout-scale-{scale}', ['companionProfilesFitBeforeFirstShow'],
+                       scale, engine='ixview_saving_tests')
                 native(f'native-fit-navigation-scale-{scale}',
                     ['automaticFitSurvivesLockedZoomDuringFolderNavigation',
                      'windowFitChangedWhileFullscreenAppliesOnExit',

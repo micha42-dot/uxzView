@@ -3,22 +3,34 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+from pathlib import Path
 import re
 import shutil
 import zipfile
 from prepare_github import audit
 from source_archive import ROOT, create_source_archive, staged_packages
-from runtime_files import release_files
+from runtime_files import release_files, runtime_bin
 from dependency_sources import OWN_DLLS
 from native_dependencies import validate_notices
 
 
-def validate_own_runtime(runtime):
-    for name in ('uxzView.exe', 'ixrawpreview.dll', 'ixextensions.dll', 'ixpdf.dll', 'imageformats/ixarchive.dll'):
-        built = ROOT / 'build' / name
-        deployed = runtime / name
-        if name == 'uxzView.exe' and not built.is_file():
-            raise RuntimeError('Build IxView before packaging')
+def validate_own_runtime(runtime, build=None):
+    binary = runtime_bin(runtime)
+    build = build if build is not None else ROOT / 'build'
+    names = ('uxzView.exe', 'ixrawpreview.dll', 'ixextensions.dll', 'ixpdf.dll', 'imageformats/ixarchive.dll')
+    pairs = [(build / name, binary / name) for name in names]
+    if binary != runtime:
+        pairs.append((build / 'uxzView-launcher.exe', runtime / 'uxzView.exe'))
+        if not (build / 'uxzView-launcher.exe').is_file():
+            raise RuntimeError('Build the Windows launcher before packaging')
+        if any(path.is_file() and path.suffix.lower() == '.dll' for path in runtime.iterdir()):
+            raise RuntimeError('Runtime root contains DLLs; run deploy.py again')
+    elif (build / 'uxzView-launcher.exe').is_file():
+        raise RuntimeError('Deploy the current Windows runtime layout before packaging')
+    if not (build / 'uxzView.exe').is_file():
+        raise RuntimeError('Build IxView before packaging')
+    for built, deployed in pairs:
+        name = built.name
         if built.is_file() != deployed.is_file():
             raise RuntimeError(f'Runtime/build artifact set differs: {name}; run deploy.py again')
         if built.is_file():
@@ -27,8 +39,8 @@ def validate_own_runtime(runtime):
                     raise RuntimeError(f'Runtime differs from current build: {name}; run deploy.py again')
 
 
-def validate_runtime_inventory(runtime):
-    validate_own_runtime(runtime)
+def validate_runtime_inventory(runtime, build=None):
+    validate_own_runtime(runtime, build)
     validate_notices(ROOT, runtime)
     dependencies = json.loads((runtime / "dependency-sources.json").read_text(encoding="utf-8"))
     if json.loads((runtime / "runtime-manifest.json").read_text())["unresolved"]:
@@ -58,17 +70,17 @@ def validate_runtime_inventory(runtime):
     return dependencies
 
 
-def validate_release(runtime):
-    dependencies = validate_runtime_inventory(runtime)
+def validate_release(runtime, build=None):
+    dependencies = validate_runtime_inventory(runtime, build)
     checked = dependencies.get("source_urls_checked_at")
     if not checked or not 0 <= (datetime.now(timezone.utc) - datetime.fromisoformat(checked)).total_seconds() < 86400:
         raise RuntimeError("Run dependency_sources.py --refresh-urls (unchanged runtime) or --check-urls; source availability check older than 24 hours")
 
 
-def package(release=False):
+def package(release=False, build=None, runtime=None):
     audit()
     version = re.search(r"project\(IxView VERSION ([0-9.]+)", (ROOT / "CMakeLists.txt").read_text())[1]
-    runtime = ROOT / "dist/uxzView"
+    runtime = runtime if runtime is not None else ROOT / "dist/uxzView"
     if not (runtime / "uxzView.exe").is_file():
         raise RuntimeError("Run deploy.py before packaging")
     files = list(release_files(runtime))
@@ -78,12 +90,12 @@ def package(release=False):
     if viewer_bytes > 160_000_000 or tool_bytes > 25_000_000:
         raise RuntimeError(f'Windows size budget exceeded (viewer/PDF 160 MB, tools 25 MB): {viewer_bytes}, {tool_bytes} bytes')
     if release:
-        validate_release(runtime)
+        validate_release(runtime, build)
     else:
-        validate_own_runtime(runtime)
-    with staged_packages(ROOT / "dist") as destination:
+        validate_own_runtime(runtime, build)
+    with staged_packages(runtime.parent) as destination:
         write_packages(destination, runtime, files, version, runtime_bytes, tool_bytes, release)
-    print(f"Windows packages: {ROOT / 'dist'}; version {version}; runtime {runtime_bytes/1e6:.2f} MB")
+    print(f"Windows packages: {runtime.parent}; version {version}; runtime {runtime_bytes/1e6:.2f} MB")
 
 
 def write_packages(destination, runtime, files, version, runtime_bytes, tool_bytes, release):
@@ -133,4 +145,7 @@ Native Windows 10, Linux and macOS validation remains outstanding. Complete came
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", action="store_true", help="Validate runtime/source origins and generate release notes")
-    package(parser.parse_args().release)
+    parser.add_argument('--build-dir', type=Path, default=ROOT / 'build')
+    parser.add_argument('--stage', type=Path, default=ROOT / 'dist/uxzView')
+    args = parser.parse_args()
+    package(args.release, args.build_dir.resolve(), args.stage.resolve())

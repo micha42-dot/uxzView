@@ -161,7 +161,9 @@ QString PluginStore::compatibility(const QJsonObject &m) {
         return QStringLiteral("Qt-Version des Pakets ist nicht kompatibel.");
     return {};
 }
-QString PluginStore::install(const QByteArray &package, const QString &expected) {
+QString PluginStore::install(const QByteArray &package, const QString &expected, const std::atomic_bool *cancel) {
+    const auto cancelled = [cancel] { return cancel && cancel->load(); };
+    if (cancelled()) return QStringLiteral("Abgebrochen.");
     if (root_ == ExtensionStorage::activeRoot() && ExtensionStorage::restartPending())
         return QStringLiteral("Bitte zuerst neu starten, um den neuen Erweiterungsordner zu verwenden.");
     if (package.size() > 64 * 1024 * 1024)
@@ -210,6 +212,10 @@ QString PluginStore::install(const QByteArray &package, const QString &expected)
     int plugins = 0;
     qsizetype total = 0;
     for (auto value : files) {
+        if (cancelled()) {
+            clean();
+            return QStringLiteral("Abgebrochen.");
+        }
         auto file = value.toObject();
         auto name = file.value(QStringLiteral("name")).toString();
         if (name.isEmpty() || name != QFileInfo(name).fileName() || name.contains(QLatin1Char('\\')) ||
@@ -283,6 +289,10 @@ QString PluginStore::install(const QByteArray &package, const QString &expected)
         return QStringLiteral("Paketbeschreibung konnte nicht gespeichert werden.");
     }
     QDir().mkpath(QFileInfo(destination).absolutePath());
+    if (cancelled()) {
+        clean();
+        return QStringLiteral("Abgebrochen.");
+    }
     if (!QDir().rename(stage, destination)) {
         clean();
         return QStringLiteral("Plugin-Paket konnte nicht aktiviert werden.");

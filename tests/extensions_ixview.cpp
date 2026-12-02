@@ -76,6 +76,22 @@ class ExtensionTests : public QObject {
     QString folder_;
     int number_ = 0;
     QString path(const QString &name) const { return folder_ + QLatin1Char('/') + name; }
+    void provideLocalQrPackage() {
+        // Supply a local catalog beside the isolated application home. A
+        // relocated ZIP has no checkout and does not include install archives.
+        const QDir packages(QStringLiteral(IX_TOOL_PACKS));
+        const QDir local(path(QStringLiteral("tools")));
+        QVERIFY(QDir().mkpath(local.path()));
+        const auto catalog = QStringLiteral("uxzView-tools.json");
+        QVERIFY(QFile::copy(packages.filePath(catalog), local.filePath(catalog)));
+        for (const auto &value : realCatalog()) {
+            const auto item = value.toObject();
+            if (item.value(QStringLiteral("id")).toString() == QStringLiteral("zxing-cpp")) {
+                const auto name = item.value(QStringLiteral("packageUrl")).toString();
+                QVERIFY(QFile::copy(packages.filePath(name), local.filePath(name)));
+            }
+        }
+    }
     void installReal(const QStringList &ids) {
         const auto catalog = realCatalog();
         QVERIFY2(!catalog.isEmpty(), "Build optional packs with scripts/build_tool_packs.py first");
@@ -428,11 +444,13 @@ class ExtensionTests : public QObject {
     }
     void managerSectionsInstallAndDisable() {
 #ifdef IX_TEST_EXTENSIONS_MODULE
+        provideLocalQrPackage();
         QLibrary library(ix::optionalModulePath(QStringLiteral(IX_TEST_EXTENSIONS_MODULE)));
         library.setLoadHints(QLibrary::PreventUnloadHint);
         auto open = reinterpret_cast<void (*)(QWidget *)>(library.resolve("ixOpenExtensionManager"));
         QVERIFY2(open, qPrintable(library.errorString()));
         bool complete = false; int stage = 0;
+        QPersistentModelIndex firstFormat;
         QTimer timer; timer.setInterval(30);
         connect(&timer, &QTimer::timeout, this, [&] {
             auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
@@ -447,6 +465,9 @@ class ExtensionTests : public QObject {
             tabs->setCurrentIndex(1);
             if (stage == 0) {
                 if (table->rowCount() != 7) { dialog->reject(); return; }
+                auto *formats = dialog->findChild<QTableWidget *>(QStringLiteral("extensionTable"));
+                if (!formats || !formats->rowCount()) { dialog->reject(); return; }
+                firstFormat = formats->model()->index(0, 0);
                 for (int row = 0; row < table->rowCount(); ++row) {
                     auto item = table->item(row, 0)->data(Qt::UserRole).toJsonObject();
                     if (item.value(QStringLiteral("id")).toString() == QStringLiteral("zxing-cpp")) {
@@ -468,7 +489,8 @@ class ExtensionTests : public QObject {
                     }
                 }
             } else if (stage == 2 && table->isEnabled() && ix::ToolStore().installed().isEmpty()) {
-                complete = !QFileInfo::exists(ix::ToolStore().root() + QStringLiteral("/tools/zxing-cpp"));
+                complete = firstFormat.isValid() &&
+                           !QFileInfo::exists(ix::ToolStore().root() + QStringLiteral("/tools/zxing-cpp"));
                 dialog->reject();
             }
         });
@@ -711,6 +733,7 @@ class ExtensionTests : public QObject {
     void realToolCancellationCleansTemporaryInput() {
         QImage image(4096, 4096, QImage::Format_RGB32); image.fill(Qt::white);
 #ifdef IX_TEST_EXTENSIONS_MODULE
+        provideLocalQrPackage();
         bool cancelledSetup = false;
         QTimer::singleShot(0, qApp, [&] {
             if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {

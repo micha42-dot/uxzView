@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "codec_registry.h"
+#include "file_revision.h"
 // Central save/compression options: per-format encoder capabilities, the
 // persisted user settings, named profiles, and the target-file-size optimizer.
 #include <QByteArray>
+#include <QFuture>
 #include <QJsonObject>
 #include <QStringList>
 #include <QSize>
@@ -78,4 +80,14 @@ TargetSizeResult optimizeForTargetSize(const ImageDocument &document, const Save
                                        const CodecRegistry &registry,
                                        const std::function<bool(int, int)> &progress,
                                        const std::atomic_bool &cancel);
+struct DocumentSaveResult {
+    QString error;
+    ImageFileState source;
+    bool writtenMetadata = false;
+};
+// The caller has already confirmed the destination and resolved interactive options.
+DocumentSaveResult saveDocument(const CodecRegistry &registry, const ImageDocument &document,
+                                const QString &path, const QString &expectedTarget,
+                                const SaveOptions &options, const QFuture<TargetSizeResult> &probe,
+                                bool adopt, const std::atomic_bool &cancel);
 } // namespace ix

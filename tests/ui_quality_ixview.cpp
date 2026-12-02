@@ -385,8 +385,8 @@ class UiQualityTests : public QObject {
             auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget()); QVERIFY(dialog);
             const auto close=qScopeGuard([&] { dialog->reject(); });
             QTRY_VERIFY_WITH_TIMEOUT(dialog->property("catalogReady").toBool(),10000);
-            auto *list=dialog->findChild<QListWidget *>(QStringLiteral("catalogImages")); QVERIFY(list);
-            QCOMPARE(list->count(),1); list->setCurrentRow(0); list->item(0)->setSelected(true);
+            auto *list=dialog->findChild<QListView *>(QStringLiteral("catalogImages")); QVERIFY(list);
+            QCOMPARE(list->model()->rowCount(),1); list->setCurrentIndex(list->model()->index(0,0));
             auto *rating=dialog->findChild<QSpinBox *>(QStringLiteral("catalogRating")); QVERIFY(rating);
             rating->setValue(4);
             auto *apply=dialog->findChild<QPushButton *>(QStringLiteral("catalogApply")); QVERIFY(apply);
@@ -416,6 +416,44 @@ class UiQualityTests : public QObject {
         auto *replacement = ix::ensureRootMenu(bar, QStringLiteral("ansicht"), QStringLiteral("&Ansicht"));
         QVERIFY(replacement); QCOMPARE(replacement->objectName(), QStringLiteral("ansicht"));
         QCOMPARE(bar.actions().size(), 1);
+    }
+    void dynamicMenusReuseActionsAndFollowSettings() {
+        QSettings settings;
+        const auto recentKey = QStringLiteral("files/recent");
+        const auto ratioKey = QStringLiteral("crop/customRatios");
+        const auto oldRecent = settings.value(recentKey), oldRatios = settings.value(ratioKey);
+        const auto restore = qScopeGuard([&] {
+            if (oldRecent.isValid()) settings.setValue(recentKey, oldRecent); else settings.remove(recentKey);
+            if (oldRatios.isValid()) settings.setValue(ratioKey, oldRatios); else settings.remove(ratioKey);
+        });
+        settings.setValue(recentKey, QStringList{QStringLiteral("A&B.png")});
+        settings.setValue(ratioKey, QStringList{QStringLiteral("5:7")});
+        ix::MainWindow window;
+        auto *recent = window.findChild<QMenu *>(QStringLiteral("recent"));
+        auto *crop = window.findChild<QMenu *>(QStringLiteral("cropAspectMenu"));
+        QVERIFY(recent && crop);
+        recent->aboutToShow();
+        crop->aboutToShow();
+        QCOMPARE(recent->actions().size(), 1);
+        QPointer<QAction> file = recent->actions().first();
+        QCOMPARE(file->text(), QStringLiteral("A&&B.png"));
+        QPointer<QAction> custom;
+        for (auto *action : crop->actions())
+            if (action->text() == QStringLiteral("5:7")) custom = action;
+        QVERIFY(custom);
+        QVERIFY(!custom->isEnabled());
+        recent->aboutToShow();
+        crop->aboutToShow();
+        QVERIFY(file && custom);
+        settings.setValue(recentKey, QStringList{});
+        settings.setValue(ratioKey, QStringList{QStringLiteral("7:5")});
+        recent->aboutToShow();
+        crop->aboutToShow();
+        QVERIFY(recent->isEmpty());
+        QVERIFY(!file && !custom);
+        QVERIFY(std::ranges::any_of(crop->actions(), [](QAction *action) {
+            return action->text() == QStringLiteral("7:5");
+        }));
     }
     void missingCropMenuKeepsDocumentAndSelection() {
         const auto path = temporary_.filePath(QStringLiteral("missing-crop-menu.png"));

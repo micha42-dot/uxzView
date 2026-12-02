@@ -2,16 +2,19 @@
 #include "ui/dialog_layout.h"
 #include "core/localization.h"
 #include "core/plugin_store.h"
+#include "core/app_storage.h"
 #include "core/tool_store.h"
 #include "core/extension_storage.h"
 #include <QtConcurrent>
 #include <QTemporaryFile>
 #include <atomic>
+#include <optional>
 #include <QVersionNumber>
 #include <QtNetwork>
 #include <QtWidgets>
 namespace {
 class Manager : public QDialog {
+    using Domain = ix::ExtensionStorage::Domain;
   public:
     Manager(QWidget *parent, const QString &tool = {}) : QDialog(parent) {
         setObjectName(QStringLiteral("extensionManagerDialog"));
@@ -40,7 +43,7 @@ class Manager : public QDialog {
         connect(choose_, &QPushButton::clicked, this, [this] {
             const auto path = QFileDialog::getExistingDirectory(this, IX_TEXT("Leeren Erweiterungsordner auswählen"), QFileInfo(root_->text()).absolutePath());
             const auto selectedDomain = domain();
-            if (!path.isEmpty()) work([this, path, selectedDomain] { return ix::ExtensionStorage::prepareRoot(path, cancel_, selectedDomain); },
+            if (!path.isEmpty()) work(selectedDomain, [this, path, selectedDomain] { return ix::ExtensionStorage::prepareRoot(path, cancel_, selectedDomain); },
                 IX_TEXT("Erweiterungen kopiert. Der neue Ordner wird nach einem Neustart verwendet. Originale bleiben erhalten."));
         });
         auto *row = new QHBoxLayout;
@@ -102,7 +105,7 @@ class Manager : public QDialog {
             const auto item = selected();
             if (tabs_->currentIndex() != 1 || item.value(QStringLiteral("origin")).toString() != QStringLiteral("installed")) return;
             const auto id = item.value(QStringLiteral("id")).toString();
-            work([this, id] { return toolStore_.remove(id, cancel_); }, IX_TEXT("Entfernt."));
+            work(Domain::Tools, [this, id] { return toolStore_.remove(id, cancel_); }, IX_TEXT("Entfernt."));
         });
         abort_ = buttons->addButton(IX_TEXT("Abbrechen"), QDialogButtonBox::ActionRole);
         abort_->setEnabled(false);
@@ -126,12 +129,7 @@ class Manager : public QDialog {
             if (file.open(QIODevice::ReadOnly) && file.peek(9) == QByteArray("UXZTOOL1\n")) {
                 installTool(path, {}); return;
             }
-            file.close();
-            if (!file.open(QIODevice::ReadOnly) || file.size() > 64 * 1024 * 1024) {
-                setStatus(IX_TEXT("Paket nicht lesbar oder größer als 64 MiB."));
-                return;
-            }
-            installPackage(file.readAll(), {});
+            installFormatFile(path, {}, {});
         });
         connect(fetch, &QPushButton::clicked, this, [this] {
             auto address = QUrl::fromUserInput(url_->text());
@@ -173,14 +171,13 @@ class Manager : public QDialog {
                 setStatus(IX_TEXT("Paket benötigt eine HTTPS-/Datei-Adresse und SHA-256."));
                 return;
             }
+            if (address.isLocalFile()) {
+                installFormatFile(address.toLocalFile(), hash, item);
+                return;
+            }
             download(address, 64 * 1024 * 1024, [this, hash, item](QByteArray bytes) {
-                auto manifest = QJsonDocument::fromJson(bytes).object();
-                for (auto key : {"id", "version", "os", "arch", "kind", "qtMajor", "qtMinor"})
-                    if (manifest.value(QString::fromLatin1(key)) != item.value(QString::fromLatin1(key))) {
-                        setStatus(IX_TEXT("Paketbeschreibung stimmt nicht mit dem Katalog überein."));
-                        return;
-                    }
-                installPackage(bytes, hash);
+                work(Domain::Formats, [this, bytes = std::move(bytes), hash, item] { return installPackage(bytes, hash, item); },
+                     IX_TEXT("Paket installiert. Bitte üxzView neu starten."));
             });
         });
         connect(toggle_, &QPushButton::clicked, this, [this] {
@@ -189,7 +186,7 @@ class Manager : public QDialog {
                 if (item.value(QStringLiteral("origin")).toString() != QStringLiteral("installed")) return;
                 const auto error = toolStore_.setEnabled(item.value(QStringLiteral("id")).toString(), !item.value(QStringLiteral("enabled")).toBool());
                 setStatus(error.isEmpty() ? IX_TEXT("Gespeichert.") : ix::localized(error));
-                reload(); return;
+                reload(Domain::Tools); return;
             }
             auto origin = item.value(QStringLiteral("origin")).toString();
             QString error;
@@ -199,15 +196,16 @@ class Manager : public QDialog {
             else if (origin == QStringLiteral("builtin")) {
                 QStringList formats;
                 bool enabled = false;
+                const auto disabled = store_.disabledFormats();
                 for (auto f : item.value(QStringLiteral("formats")).toArray()) {
                     formats.append(f.toString());
-                    enabled |= !store_.disabledFormats().contains(f.toString());
+                    enabled |= !disabled.contains(f.toString());
                 }
                 error = store_.setBuiltinEnabled(formats, !enabled);
             } else
                 return;
             setStatus(error.isEmpty() ? IX_TEXT("Gespeichert. Bitte üxzView neu starten.") : error);
-            reload();
+            reload(Domain::Formats);
         });
         connect(abort_, &QPushButton::clicked, this, [this] {
             cancel_.store(true);
@@ -220,7 +218,7 @@ class Manager : public QDialog {
         connect(&worker_, &QFutureWatcher<QString>::finished, this, [this] {
             const auto error = worker_.result(); busy_ = false;
             updateRoot();
-            reload(); setStatus(error.isEmpty() ? success_ : ix::localized(error));
+            reload(workerDomain_); setStatus(error.isEmpty() ? success_ : ix::localized(error));
         });
         QFile catalog(QStringLiteral(":/tool-catalog.json"));
         if (catalog.open(QIODevice::ReadOnly)) bundled_ = QJsonDocument::fromJson(catalog.readAll()).object().value(QStringLiteral("packages")).toArray();
@@ -256,6 +254,7 @@ class Manager : public QDialog {
     QFutureWatcher<QString> worker_;
     std::atomic_bool cancel_{false};
     bool busy_ = false;
+    Domain workerDomain_ = Domain::Formats;
     QString success_;
     QJsonArray bundled_;
     QLineEdit *root_;
@@ -303,8 +302,9 @@ class Manager : public QDialog {
         abort_->setEnabled(running);
         tabs_->setEnabled(!busy_);
     }
-    void work(std::function<QString()> task, const QString &success) {
-        if (busy_ || reply_ || ix::ExtensionStorage::restartPending(domain())) return;
+    void work(Domain target, std::function<QString()> task, const QString &success) {
+        if (busy_ || reply_ || ix::ExtensionStorage::restartPending(target)) return;
+        workerDomain_ = target;
         busy_ = true; cancel_.store(false); success_ = success;
         setStatus(IX_TEXT("Erweiterungen werden vorbereitet …"));
         updateButtons();
@@ -315,7 +315,7 @@ class Manager : public QDialog {
         }));
     }
     void installTool(const QString &path, const QJsonObject &expected, std::shared_ptr<QTemporaryFile> keep = {}) {
-        work([this, path, expected, keep] { return toolStore_.install(path, expected, cancel_); }, IX_TEXT("Werkzeugpaket installiert."));
+        work(Domain::Tools, [this, path, expected, keep] { return toolStore_.install(path, expected, cancel_); }, IX_TEXT("Werkzeugpaket installiert."));
     }
     void obtainTool(const QJsonObject &item) {
         if (item.value(QStringLiteral("origin")).toString() != QStringLiteral("catalog")) return;
@@ -365,10 +365,29 @@ class Manager : public QDialog {
         });
         updateButtons(); setStatus(IX_TEXT("Download läuft …"));
     }
-    void installPackage(const QByteArray &bytes, const QString &hash) {
-        auto error = store_.install(bytes, hash);
-        setStatus(error.isEmpty() ? IX_TEXT("Paket installiert. Bitte üxzView neu starten.") : error);
-        reload();
+    void installFormatFile(const QString &path, const QString &hash, const QJsonObject &item) {
+        work(Domain::Formats, [this, path, hash, item] {
+            constexpr qint64 limit = 64 * 1024 * 1024;
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly) || file.size() > limit)
+                return IX_TEXT("Paket nicht lesbar oder größer als 64 MiB.");
+            const auto bytes = file.read(limit + 1);
+            if (file.error() != QFileDevice::NoError || bytes.size() > limit)
+                return IX_TEXT("Paket nicht lesbar oder größer als 64 MiB.");
+            return installPackage(bytes, hash, item);
+        }, IX_TEXT("Paket installiert. Bitte üxzView neu starten."));
+    }
+    QString installPackage(const QByteArray &bytes, const QString &hash, const QJsonObject &item) {
+        if (cancel_.load()) return IX_TEXT("Abgebrochen.");
+        if (!item.isEmpty()) {
+            const auto manifest = QJsonDocument::fromJson(bytes).object();
+            for (const auto *key : {"id", "version", "os", "arch", "kind", "qtMajor", "qtMinor"}) {
+                const auto field = QString::fromLatin1(key);
+                if (manifest.value(field) != item.value(field))
+                    return IX_TEXT("Paketbeschreibung stimmt nicht mit dem Katalog überein.");
+            }
+        }
+        return store_.install(bytes, hash, &cancel_);
     }
     void download(const QUrl &url, qint64 limit, std::function<void(QByteArray)> done) {
         if (busy_ || reply_) {
@@ -419,9 +438,10 @@ class Manager : public QDialog {
                     reply->deleteLater();
                 });
     }
-    void filterRows() {
+    void filterRows(QTableWidget *changed = nullptr) {
         const auto query = search_->text();
         for (auto *table : {table_, tools_}) {
+            if (changed && changed != table) continue;
             for (int row = 0; row < table->rowCount(); ++row) {
                 const bool hidden = !table->item(row, 0)->data(Qt::UserRole + 1).toString()
                                          .contains(query, Qt::CaseInsensitive);
@@ -433,8 +453,12 @@ class Manager : public QDialog {
         }
         updateButtons();
     }
-    void reload() {
-        reloadTools();
+    void reload(std::optional<Domain> changed = {}) {
+        if (changed != Domain::Formats) reloadTools();
+        if (changed != Domain::Tools) reloadFormats();
+        filterRows(!changed ? nullptr : *changed == Domain::Tools ? tools_ : table_);
+    }
+    void reloadFormats() {
         table_->setRowCount(0);
         auto installed = store_.installed();
         QHash<QString, QString> versions;
@@ -464,6 +488,7 @@ class Manager : public QDialog {
                                                                : IX_TEXT("Deaktiviert nach Neustart"),
                 ix::PluginStore::compatibility(item));
         }
+        const auto disabled = store_.disabledFormats();
         for (auto value : ix::PluginStore::builtins()) {
             auto item = value.toObject();
             item.insert(QStringLiteral("origin"), QStringLiteral("builtin"));
@@ -471,7 +496,7 @@ class Manager : public QDialog {
             bool enabled = false;
             for (auto f : item.value(QStringLiteral("formats")).toArray()) {
                 formats.append(f.toString());
-                enabled |= !store_.disabledFormats().contains(f.toString());
+                enabled |= !disabled.contains(f.toString());
             }
             add(item, item.value(QStringLiteral("name")).toString(), formats.join(QStringLiteral(", ")),
                 enabled ? IX_TEXT("Mitgeliefert · aktiv") : IX_TEXT("Mitgeliefert · deaktiviert"), QString());
@@ -491,7 +516,6 @@ class Manager : public QDialog {
             add(item, item.value(QStringLiteral("name")).toString(id), version, status,
                 ix::PluginStore::compatibility(item));
         }
-        filterRows();
     }
     void reloadTools() {
         tools_->setRowCount(0);
@@ -517,9 +541,8 @@ class Manager : public QDialog {
             add(item, item.value(QStringLiteral("enabled")).toBool() ? IX_TEXT("Aktiv") : IX_TEXT("Deaktiviert"), 0, bytes);
         }
         auto all = bundled_;
-        const auto app = QCoreApplication::applicationDirPath();
-        auto local = app + QStringLiteral("/../tools/uxzView-tools.json");
-        QDir checkout(app);
+        auto local = QDir::cleanPath(ix::AppStorage::applicationHome() + QStringLiteral("/../tools/uxzView-tools.json"));
+        QDir checkout(QCoreApplication::applicationDirPath());
         for (int depth = 0; !QFileInfo::exists(local) && depth < 3; ++depth) {
             const auto candidate = checkout.filePath(QStringLiteral("dist/tools/uxzView-tools.json"));
             if (QFileInfo::exists(candidate)) { local = candidate; break; }

@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 import json
 import re
 from pathlib import Path
-from runtime_files import release_files
+from runtime_files import release_files, runtime_bin
 import tarfile
 import urllib.request
 from urllib.parse import unquote
@@ -62,11 +62,11 @@ def check_source_urls(packages):
     return datetime.now(timezone.utc).isoformat()
 
 
-def refresh_urls():
+def refresh_urls(runtime=None, build=None):
     """Recheck a previously mapped runtime only when all artifact/lock hashes still match."""
     from package import validate_runtime_inventory
-    runtime = ROOT / 'dist/uxzView'
-    manifest = validate_runtime_inventory(runtime)
+    runtime = runtime if runtime is not None else ROOT / 'dist/uxzView'
+    manifest = validate_runtime_inventory(runtime, build)
     if manifest.get('source_index') != SOURCE_BASE:
         raise RuntimeError('Unexpected source index; regenerate the complete source inventory')
     notes = (runtime / 'SOURCES.md').read_text(encoding='utf-8')
@@ -81,8 +81,8 @@ def refresh_urls():
     print(f"Rechecked {len(manifest['packages'])} source URLs; runtime and SDK hashes unchanged")
 
 
-def collect(check_urls=False):
-    runtime = ROOT / "dist/uxzView"
+def collect(check_urls=False, runtime=None):
+    runtime = runtime if runtime is not None else ROOT / "dist/uxzView"
     if not (runtime / "uxzView.exe").is_file():
         raise RuntimeError("Run deploy.py before dependency_sources.py")
     shipped = {}
@@ -93,9 +93,10 @@ def collect(check_urls=False):
         recipes = {'libheif.dll':build_heif,'libavif-16.dll':build_avif,'libexiv2-28.dll':build_exiv2}
         if set(custom) != set(recipes):
             raise RuntimeError('Unknown custom runtime build')
+        binary = runtime_bin(runtime)
         for filename, recipe in recipes.items():
             entry = custom[filename]
-            if (entry['sha256'] != digest(runtime/filename)
+            if (entry['sha256'] != digest(binary/filename)
                     or entry['recipe_sha256'] != digest(Path(recipe.__file__))
                     or entry['builder_sha256'] != digest(ROOT/'scripts/build_heif.py')
                     or entry['sdk_lock_sha256'] != digest(ROOT/'scripts/sdk-lock.json')
@@ -209,12 +210,14 @@ def collect(check_urls=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--stage', type=Path, default=ROOT / 'dist/uxzView')
+    parser.add_argument('--build-dir', type=Path, help='Build to compare when refreshing an inventory')
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--check-urls", action="store_true")
     group.add_argument("--refresh-urls", action="store_true",
                        help="Recheck source availability for an unchanged, already mapped runtime")
     args = parser.parse_args()
     if args.refresh_urls:
-        refresh_urls()
+        refresh_urls(args.stage.resolve(), args.build_dir)
     else:
-        collect(args.check_urls)
+        collect(args.check_urls, args.stage.resolve())

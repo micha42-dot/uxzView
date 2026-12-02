@@ -1,13 +1,16 @@
 """Generate a conservative matrix from actual runtime capability and test reports."""
-import json,pathlib,re
+import argparse,json,pathlib,re
 from datetime import datetime, timezone
 root=pathlib.Path(__file__).resolve().parents[1]
-capabilities=root/'tests/output/format-capabilities.json'
+parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--build-dir', type=pathlib.Path, default=root/'build')
+build=parser.parse_args().build_dir
+capabilities=build/'test-output/format-capabilities.json'
 formats=json.loads(capabilities.read_text(encoding='utf-8'))
 stamp=datetime.fromtimestamp(capabilities.stat().st_mtime, timezone.utc).strftime('%d.%m.%Y')
-log=(root/'build/test-results.txt').read_text(encoding='utf-8',errors='replace')
+log=(build/'test-results.txt').read_text(encoding='utf-8',errors='replace')
 roundtrips=set(re.findall(r'PASS\s+: IxTests::roundTripFormats\(([^)]+)\)',log))
-quality_path=root/'build/quality-test-results.txt'
+quality_path=build/'quality-test-results.txt'
 quality=quality_path.read_text(encoding='utf-8',errors='replace') if quality_path.exists() else ''
 camera_formats={pathlib.Path(name).suffix[1:].upper() for name in re.findall(r'PASS\s+: QualityTests::cameraRaw\(([^)]+)\)',quality)}
 quality_note = f'Zusätzlich wurden {len(camera_formats)} reale Kamera-RAW-Formate geprüft.' if camera_formats else 'Keine Kamera-RAW-Fixture in diesem Lauf geprüft.'

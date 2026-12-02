@@ -362,6 +362,8 @@ class IxTests : public QObject {
         QCOMPARE(buttons().value(files.at(3)), retained);
         QTRY_COMPARE(retained->icon().pixmap(68, 50).toImage().pixelColor(34, 25), QColor(Qt::green));
         QVERIFY(QFile::remove(files.at(3)));
+        // A similarly named file must never stand in for the deleted entry.
+        QVERIFY(replacement.save(files.at(3) + QStringLiteral(".png")));
         strip.setFiles(files, 7);
         QTRY_VERIFY(!retained->property("previewImageKey").isValid());
         QVERIFY(retained->toolTip().contains(QStringLiteral("Keine schnelle Vorschau")));
@@ -612,6 +614,55 @@ class IxTests : public QObject {
         service.request(path, {80, 80}, 1000);
         QTRY_COMPARE(ready.size(), 3);
         QCOMPARE(ready.last().at(2).toInt(), 1001);
+    }
+    void retainedPreviewFinishesInTheOriginalJob() {
+        const auto path = dir(QStringLiteral("retained-job.png"));
+        QImage pixels(800, 600, QImage::Format_RGB32);
+        pixels.fill(Qt::blue);
+        QVERIFY(pixels.save(path));
+        const auto format = QImageReader(path).imageFormat();
+        ix::PreviewService service;
+        QSignalSpy ready(&service, &ix::PreviewService::ready);
+        QSemaphore started, resume;
+        auto owner = QtConcurrent::run([&] {
+            return ix::ImageLoadCache::decodePreviewPixels(path, pixels.size(), format, "png", [&] {
+                started.release();
+                resume.acquire();
+                return ix::ImageLoadCache::PreviewPixels{pixels};
+            });
+        });
+        const auto finish = qScopeGuard([&] { resume.release(); owner.waitForFinished(); });
+        QVERIFY(started.tryAcquire(1, 5000));
+        service.setVisiblePaths({path}, {40, 40}, 1);
+        QTRY_COMPARE(ix::ImageLoadCache::decodeActivity().waiting, 1);
+        auto *watcher = service.findChild<QFutureWatcherBase *>();
+        QVERIFY(watcher);
+        service.setVisiblePaths({path}, {40, 40}, 2);
+        resume.release();
+        watcher->waitForFinished();
+        // Deliver only the original watcher's completion, before a replacement could run.
+        QCoreApplication::sendPostedEvents(watcher);
+        QCOMPARE(ready.count(), 1);
+        QCOMPARE(ready.first().at(2).toInt(), 2);
+        QCOMPARE(ready.first().at(1).value<QImage>().pixelColor(0, 0), QColor(Qt::blue));
+    }
+    void retainedPreviewRechecksACompletedResult() {
+        const auto path = dir(QStringLiteral("retained-revision.png"));
+        QImage pixels(80, 60, QImage::Format_RGB32);
+        pixels.fill(Qt::red);
+        QVERIFY(pixels.save(path));
+        ix::PreviewService service;
+        QSignalSpy ready(&service, &ix::PreviewService::ready);
+        service.setVisiblePaths({path}, {40, 40}, 1);
+        auto *watcher = service.findChild<QFutureWatcherBase *>();
+        QVERIFY(watcher);
+        watcher->waitForFinished(); // Queued GUI delivery still belongs to the old revision.
+        pixels.fill(Qt::green);
+        QVERIFY(pixels.save(path));
+        service.setVisiblePaths({path}, {40, 40}, 2);
+        QTRY_COMPARE(ready.count(), 1);
+        QCOMPARE(ready.first().at(2).toInt(), 2);
+        QCOMPARE(ready.first().at(1).value<QImage>().pixelColor(0, 0), QColor(Qt::green));
     }
     void rawPreviewFormatsNeverFallBackToFullDecode() {
         const auto extensions = QByteArray("3fr arw bay bmq cap cine cr2 cr3 crw cs1 dc2 dcr dng drf eip erf fff ia "
@@ -934,6 +985,17 @@ class IxTests : public QObject {
         settings.setValue(QStringLiteral("view/previewStrip"), false);
         settings.remove(QStringLiteral("navigation/askToSave"));
         settings.setValue(QStringLiteral("preview/background"), QStringLiteral("theme"));
+        {
+            const QString screen = QStringLiteral("offline-monitor");
+            const QStringList ratios{QStringLiteral("10:8")};
+            settings.setValue(QStringLiteral("fullscreen/screen"), screen);
+            settings.setValue(QStringLiteral("crop/customRatios"), ratios);
+            ix::SettingsDialog dialog;
+            dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+            QCOMPARE(settings.value(QStringLiteral("fullscreen/screen")).toString(), screen);
+            QCOMPARE(settings.value(QStringLiteral("crop/customRatios")).toStringList(), ratios);
+            settings.remove(QStringLiteral("navigation/askToSave"));
+        }
         {
             ix::SettingsDialog dialog;
             auto *ask = dialog.findChild<QCheckBox *>(QStringLiteral("navigation/askToSave"));
@@ -1409,6 +1471,8 @@ class IxTests : public QObject {
     }
     void settingsCategoriesRemainVisible() {
         ix::SettingsDialog dialog;
+        QVERIFY(!dialog.findChild<QComboBox *>(QStringLiteral("fullscreen/fit")));
+        QVERIFY(!dialog.findChild<QTableWidget *>(QStringLiteral("crop/customRatios")));
         dialog.resize(860, 580);
         dialog.show();
         auto *categories = dialog.findChild<QListWidget *>(QStringLiteral("settingsCategories"));
@@ -1508,6 +1572,7 @@ class IxTests : public QObject {
         catalog.close();
         qApp->setProperty("ixStorageData", source);
         settings.setValue(QStringLiteral("preview/previous"), 2);
+        settings.setValue(QStringLiteral("external/profileNote"), QStringLiteral("import me"));
         const auto originalFile = QSettings().fileName();
         {
             ix::SettingsDialog dialog(nullptr, home);
@@ -1555,6 +1620,7 @@ class IxTests : public QObject {
         QCOMPARE(ix::AppStorage::dataRoot(), source);
         QSettings imported(home + QStringLiteral("/IxView-data/settings/IxView/IxView.ini"), QSettings::IniFormat);
         QCOMPARE(imported.value(QStringLiteral("preview/previous")).toInt(), 4);
+        QCOMPARE(imported.value(QStringLiteral("external/profileNote")).toString(), QStringLiteral("import me"));
         {
             ix::SettingsDialog dialog(nullptr, home);
             auto *portable = dialog.findChild<QCheckBox *>(QStringLiteral("storage/portable"));
@@ -1819,12 +1885,14 @@ class IxTests : public QObject {
         QVERIFY(!options.fields.contains(QStringLiteral("dpi")));
         {
             ix::SettingsDialog dialog;
+            dialog.selectPage(QStringLiteral("fullscreen/fit"));
             dialog.findChild<QCheckBox *>(QStringLiteral("fullscreen/info/enabled"))->setChecked(false);
             dialog.reject();
             QVERIFY(ix::fullscreenInfoOptions().enabled);
         }
         {
             ix::SettingsDialog dialog;
+            dialog.selectPage(QStringLiteral("fullscreen/fit"));
             dialog.findChild<QCheckBox *>(QStringLiteral("fullscreen/info/enabled"))->setChecked(false);
             dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
             QVERIFY(!ix::fullscreenInfoOptions().enabled);
@@ -2007,21 +2075,21 @@ class IxTests : public QObject {
             bool polling=false;
             const auto closeOnFailure=qScopeGuard([&] { if (!polling) dialog->reject(); });
             QTRY_VERIFY_WITH_TIMEOUT(dialog->property("catalogReady").toBool(),10000);
-            auto *list = dialog->findChild<QListWidget *>(QStringLiteral("catalogImages"));
-            if (!list) {
-                dialog->reject();
-                return;
-            }
-            const auto before = list->item(499)->icon().cacheKey();
-            list->scrollToBottom();
+            auto *list = dialog->findChild<QListView *>(QStringLiteral("catalogImages"));
+            QVERIFY(list);
+            const auto item = list->model()->index(499, 0);
+            QVERIFY(item.isValid());
+            QTRY_VERIFY(list->visualRect(item).isValid());
+            const auto before = item.data(Qt::DecorationRole).value<QIcon>().cacheKey();
+            list->scrollTo(item, QAbstractItemView::PositionAtBottom);
             auto *poll = new QTimer(dialog);
             auto elapsed = std::make_shared<QElapsedTimer>();
             elapsed->start();
-            connect(poll, &QTimer::timeout, dialog, [&, dialog, list, before, elapsed, poll] {
-                loaded = list->item(499)->icon().cacheKey() != before;
+            connect(poll, &QTimer::timeout, dialog, [&, dialog, list, item, before, elapsed, poll] {
+                loaded = item.data(Qt::DecorationRole).value<QIcon>().cacheKey() != before;
                 if (loaded || elapsed->elapsed() >= 5000) {
                     if (!loaded)
-                        qWarning() << "Last thumbnail not loaded; item rect:" << list->visualItemRect(list->item(499))
+                        qWarning() << "Last thumbnail not loaded; item rect:" << list->visualRect(item)
                                    << "viewport:" << list->viewport()->rect() << "scroll:"
                                    << list->verticalScrollBar()->value() << list->verticalScrollBar()->maximum();
                     poll->stop();
@@ -3166,6 +3234,35 @@ class IxTests : public QObject {
         QCOMPARE(m.size(), QSize(300, 600));
         m.setDpi(600);
         QCOMPARE(m.size(), QSize(600, 1200));
+    }
+    void classicBatchTreatsEachMaximumAsALimit_data() {
+        QTest::addColumn<QSize>("bounds");
+        QTest::addColumn<QSize>("expected");
+        QTest::newRow("width-only") << QSize(10, 0) << QSize(10, 5);
+        QTest::newRow("height-only") << QSize(0, 5) << QSize(10, 5);
+        QTest::newRow("no-upscale") << QSize(100, 100) << QSize(40, 20);
+    }
+    void classicBatchTreatsEachMaximumAsALimit() {
+        QFETCH(QSize, bounds);
+        QFETCH(QSize, expected);
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        QImage image(40, 20, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        const auto input = folder.filePath(QStringLiteral("input.png"));
+        QVERIFY(image.save(input));
+        ix::BatchOptions options;
+        options.inputs = {input};
+        options.outputDirectory = folder.path();
+        options.resizeTo = bounds;
+        options.format = "jfif";
+        options.allowLoss = true;
+        const std::atomic_bool cancel = false;
+        const auto results = ix::BatchProcessor::run(options, cancel);
+        QCOMPARE(results.size(), 1);
+        QVERIFY2(results.front().error.isEmpty(), qPrintable(results.front().error));
+        QCOMPARE(QFileInfo(results.front().output).suffix(), QStringLiteral("jpg"));
+        QCOMPARE(QImageReader(results.front().output).size(), expected);
     }
     void percentAndMegapixel() {
         ix::ResizeModel m({4000, 2000});
@@ -4961,6 +5058,7 @@ class IxTests : public QObject {
         };
         {
             ix::SettingsDialog dialog;
+            dialog.selectPage(QStringLiteral("cropSettingsPage"));
             dialog.findChild<QPushButton *>(QStringLiteral("addCropRatio"))->click();
             auto *table = dialog.findChild<QTableWidget *>(QStringLiteral("crop/customRatios"));
             QCOMPARE(table->rowCount(), 1);
@@ -5003,6 +5101,7 @@ class IxTests : public QObject {
         QCOMPARE(settings.value(QStringLiteral("crop/customRatios")).toStringList(),
                  QStringList({QStringLiteral("5:4"), QStringLiteral("2:3")}));
         ix::SettingsDialog reopened;
+        reopened.selectPage(QStringLiteral("cropSettingsPage"));
         auto *table = reopened.findChild<QTableWidget *>(QStringLiteral("crop/customRatios"));
         QCOMPARE(table->rowCount(), 2);
         QCOMPARE(qobject_cast<QSpinBox *>(table->cellWidget(0, 0))->value(), 5);

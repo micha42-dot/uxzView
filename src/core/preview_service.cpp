@@ -10,6 +10,7 @@
 #include <QHash>
 #include <QColorSpace>
 #include <QCoreApplication>
+#include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QImageReader>
@@ -134,7 +135,8 @@ bool isRawImage(const QString &path) {
 QImage loadPreview(const QString &path, QSize bounds, const std::atomic_bool *cancel) {
     return loadPreview(path, bounds, cancel, 0);
 }
-QImage loadPreview(const QString &path, QSize bounds, const std::atomic_bool *cancel, int priority) {
+static QImage readPreview(const QString &path, QSize bounds, const std::atomic_bool *cancel, int priority,
+                          const std::atomic_int *generation, int &verifiedGeneration) {
     if (cancel && cancel->load())
         return {};
     if (isRawImage(path) && !rawPreviewsEnabled.load())
@@ -205,7 +207,12 @@ QImage loadPreview(const QString &path, QSize bounds, const std::atomic_bool *ca
     }
 #endif
     if (image.isNull()) {
-        QImageReader reader(path);
+        // A neighbour may have disappeared since the directory was indexed.
+        // Open the exact file first: QImageReader's filename overload can
+        // otherwise probe alternative suffixes and load unrelated plugins.
+        QFile source(path);
+        if (!source.open(QIODevice::ReadOnly)) return {};
+        QImageReader reader(&source);
         reader.setAutoTransform(true);
         if (!PluginStore::formatEnabled(reader.format()))
             return {};
@@ -244,8 +251,11 @@ QImage loadPreview(const QString &path, QSize bounds, const std::atomic_bool *ca
         return {};
     image = image.scaled(bounds, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     // Scaling can allocate or outlive cancellation/a source rewrite too.
+    // A navigation request arriving after this check must revalidate the file.
+    const int checkingGeneration = generation ? generation->load() : verifiedGeneration;
     if (image.isNull() || (cancel && cancel->load()) || revision != imageFileKey(path))
         return {};
+    verifiedGeneration = checkingGeneration;
     if (cacheEnabled || !decoded.pixels.isNull()) {
         const auto cost = addCost(imageMemoryCost(image), addCost(stringCost(key.second), addCost(stringCost(absolute), 64)));
         QMutexLocker lock(&cacheMutex);
@@ -274,8 +284,11 @@ QImage loadPreview(const QString &path, QSize bounds, const std::atomic_bool *ca
     }
     return image;
 }
-PreviewService::PreviewService(QObject *parent)
-    : QObject(parent), cancelled_(std::make_shared<std::atomic_bool>(false)) {
+QImage loadPreview(const QString &path, QSize bounds, const std::atomic_bool *cancel, int priority) {
+    int generation = 0;
+    return readPreview(path, bounds, cancel, priority, nullptr, generation);
+}
+PreviewService::PreviewService(QObject *parent) : QObject(parent) {
     pool_.setMaxThreadCount(2);
     pool_.setExpiryTimeout(10000);
     pool_.setThreadPriority(QThread::LowPriority);
@@ -285,9 +298,8 @@ PreviewService::~PreviewService() {
     pool_.waitForDone();
 }
 void PreviewService::cancel() {
-    cancelled_->store(true);
+    for (const auto &job : active_) job->cancelled.store(true);
     pending_.clear();
-    cancelled_ = std::make_shared<std::atomic_bool>(false);
 }
 void PreviewService::request(const QString &path, QSize bounds, int generation) {
     request(path, bounds, generation, 0);
@@ -296,33 +308,59 @@ void PreviewService::request(const QString &path, QSize bounds, int generation, 
     pending_.enqueue({path, bounds, generation, priority});
     startNext();
 }
+void PreviewService::setVisiblePaths(const QStringList &paths, QSize bounds, int generation) {
+    pending_.clear();
+    QSet<QString> retained;
+    for (const auto &job : active_) {
+        const auto priority = paths.indexOf(job->request.path);
+        if (priority < 0 || bounds != job->request.bounds || job->cancelled.load()) {
+            job->cancelled.store(true);
+            continue;
+        }
+        job->request.priority = int(priority);
+        job->generation.store(generation);
+        retained.insert(job->request.path);
+    }
+    for (int i = 0; i < paths.size(); ++i)
+        if (!retained.contains(paths[i])) pending_.enqueue({paths[i], bounds, generation, i});
+    startNext();
+}
 void PreviewService::startNext() {
     // Only active decoders need futures/watchers. Cancelled queued work never
     // enters the pool or consumes GUI completion events during fast navigation.
-    while (running_ < pool_.maxThreadCount() && !pending_.isEmpty()) {
-        const auto request = pending_.dequeue();
-        const auto path = request.path;
-        const auto bounds = request.bounds;
-        const auto generation = request.generation;
-        ++running_;
-        auto *watcher = new QFutureWatcher<QImage>(this);
-        auto token = cancelled_;
-        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, path, generation, token] {
-            auto result = watcher->future().takeResult();
+    struct Result { QImage image; int generation; };
+    while (active_.size() < pool_.maxThreadCount() && !pending_.isEmpty()) {
+        auto job = std::make_shared<Active>(pending_.dequeue());
+        active_.append(job);
+        auto *watcher = new QFutureWatcher<Result>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, job] {
+            const auto result = watcher->future().takeResult();
             watcher->deleteLater();
-            --running_;
+            active_.removeOne(job);
             const QPointer<PreviewService> alive(this);
-            if (!token->load())
-                emit ready(path, result, generation);
+            if (!job->cancelled.load()) {
+                const int latest = job->generation.load();
+                if (latest == result.generation)
+                    emit ready(job->request.path, result.image, latest);
+                else {
+                    // This result was already complete when the strip moved.
+                    // A normal lookup checks the current revision, including deletion.
+                    job->request.generation = latest;
+                    pending_.prepend(job->request);
+                }
+            }
             if (alive)
                 startNext();
         });
-        watcher->setFuture(QtConcurrent::run(&pool_, [path, bounds, token, priority = request.priority] {
+        watcher->setFuture(QtConcurrent::run(&pool_, [job, request = job->request] {
+            Result result{{}, job->generation.load()};
             try {
-                return loadPreview(path, bounds, token.get(), priority);
+                result.image = readPreview(request.path, request.bounds, &job->cancelled, request.priority,
+                                           &job->generation, result.generation);
             } catch (...) {
-                return QImage();
+                result.image = {};
             }
+            return result;
         }));
     }
 }

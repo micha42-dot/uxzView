@@ -81,7 +81,10 @@ def prepare(workspace, runtime):
     if set(packages) != IDS or any(entry['os'] not in {'windows', 'any'} or
                                  entry.get('arch') not in {'x86_64', 'any'} for entry in packages.values()):
         raise RuntimeError('Build all Windows tool packs before deployment: scripts/build_tool_packs.py')
-    build = workspace / 'build'
+    build = runtime.parent.parent / 'build'
+    if build.is_symlink() or not build.resolve().is_relative_to(workspace.resolve()):
+        raise RuntimeError('Invalid bundled-tools build directory')
+    build.mkdir(parents=True, exist_ok=True)
     target = build / 'bundled-tools'
     with tempfile.TemporaryDirectory(prefix='bundle-tools-', dir=build) as temporary:
         stage = Path(temporary)

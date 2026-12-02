@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/file_operations.h"
-#include "core/image_export_policy.h"
+#include "core/image_storage.h"
 #include "core/localization.h"
 #include "core/preview_service.h"
 #include "core/save_formats.h"
@@ -10,6 +10,7 @@
 #include "save_options_dialog.h"
 #include "core/jpegli_encoder.h"
 #include "worker_wait.h"
+#include <QElapsedTimer>
 #include <QScreen>
 #include "file_navigation.h"
 #include <QScopeGuard>
@@ -18,16 +19,7 @@
 #include <QtWidgets>
 namespace ix {
 namespace {
-struct SourceFileState {
-    QString revision;
-    QDateTime modified;
-    qint64 bytes = 0;
-};
-SourceFileState observeSource(const QString &path) {
-    const QFileInfo file(path);
-    return {imageFileKey(path), file.lastModified(), file.size()};
-}
-void applySource(ImageDocument &document, const SourceFileState &source) {
+void applySource(ImageDocument &document, const ImageFileState &source) {
     document.sourceRevision = source.revision;
     document.sourceModified = source.modified;
     document.fileBytes = source.bytes;
@@ -71,15 +63,25 @@ void MainWindow::startSaveFormatsWarmup() {
     if (saveFormatsWarmupStarted_) return;
     saveFormatsWarmupStarted_ = true;
     saveFormatsWarmup_ = QtConcurrent::run([] {
+        const bool trace = qEnvironmentVariableIntValue("IX_PROFILE_SAVE") != 0;
+        QElapsedTimer elapsed;
+        if (trace) elapsed.start();
         (void)CodecRegistry::writableExtensions();
         if (jpegliEnabled())
             (void)warmJpegEncoder();
+        if (trace) qInfo("ix-save encoder warmup %.3f ms", elapsed.nsecsElapsed() / 1e6);
     });
 }
 
 void MainWindow::warmSaveUi() {
     if (saveUiWarmed_ || !isVisible() || activity_.busy() || QApplication::activeModalWidget()) return;
     saveUiWarmed_ = true;
+    const bool trace = qEnvironmentVariableIntValue("IX_PROFILE_SAVE") != 0;
+    QElapsedTimer elapsed;
+    if (trace) elapsed.start();
+    const auto log = qScopeGuard([&] {
+        if (trace) qInfo("ix-save dialog warmup %.3f ms", elapsed.nsecsElapsed() / 1e6);
+    });
     startSaveFormatsWarmup();
     const bool wayland = QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
     if (!wayland && !savePicker_)
@@ -418,37 +420,23 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
         return false;
     // Progress windows stay silent for fast writes. Saving is cancellable: the
     // cancel flag reaches CodecRegistry::save through beforeCommit, so a click
-    // discards the staged QSaveFile instead of publishing a partial export.
+    // discards the staged file instead of publishing a partial export.
     const QString abortText = IX_TEXT("Abgebrochen.");
     auto cancelSave = targetOptimization.cancel ? targetOptimization.cancel : std::make_shared<std::atomic_bool>(false);
     QProgressDialog progress(IX_TEXT("Bild wird gespeichert …"), IX_TEXT("Abbrechen"), 0, 0, this);
     progress.setWindowModality(Qt::ApplicationModal);
     connect(&progress, &QProgressDialog::canceled, &progress, [cancelSave] { cancelSave->store(true); });
-    struct SaveResult { QString error; SourceFileState source; };
-    QFutureWatcher<SaveResult> watcher;
+    QFutureWatcher<DocumentSaveResult> watcher;
     connect(&watcher, &QFutureWatcherBase::finished, &progress, &QProgressDialog::accept);
     watcher.setFuture(QtConcurrent::run([=] {
-        if (cancelSave->load())
-            return SaveResult{abortText, {}};
-        auto effective = encode;
-        if (targetSize && saveOptions.autoQuality < 0) {
-            const auto optimized = targetOptimization.cancel ? targetOptimization.future.result()
-                : optimizeForTargetSize(output, saveOptions, registry, {}, *cancelSave);
-            if (!optimized.quality)
-                return SaveResult{optimized.error, {}};
-            effective.quality = *optimized.quality;
+        try {
+            return saveDocument(registry, output, path, targetRevision, saveOptions,
+                                targetOptimization.future, adopt, *cancelSave);
+        } catch (const std::exception &error) {
+            return DocumentSaveResult{localized(QString::fromUtf8(error.what())), {}};
+        } catch (...) {
+            return DocumentSaveResult{IX_TEXT("Vorgang fehlgeschlagen."), {}};
         }
-        if (cancelSave->load())
-            return SaveResult{abortText, {}};
-        SaveResult result{registry.saveWithOptions(output, path, format, effective, true,
-                                                   targetRevision,
-                                                   [cancelSave, abortText] {
-                                                       return cancelSave->load() ? abortText : QString();
-                                                   }),
-                          {}};
-        if (result.error.isEmpty() && adopt)
-            result.source = observeSource(path);
-        return result;
     }));
     waitForGuiWorker(watcher, progress, true);
     const auto result = watcher.future().takeResult();
@@ -462,12 +450,6 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
     updateRecent(QStringLiteral("saved"), path);
     // Exports to another directory keep the active document and folder index.
     if (adopt) {
-        const auto &metadata = output.metadata;
-        const bool writtenMetadata = !exportNeedsStreaming(output.pixels) &&
-            metadata && metadata->data && metadataWritable(format) &&
-            ((encode.keepExif && metadata->hasExif) ||
-             (encode.keepIptc && metadata->hasIptc) ||
-             (encode.keepXmp && metadata->hasXmp));
         const auto updateSource = [&](ImageDocument &document) {
             document.staleExifThumbnail |= document.modified;
             document.path = targetPath;
@@ -477,7 +459,7 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
             document.delayMs = 100;
             document.loopCount = 0;
             document.format = format;
-            document.sourceHasExif = writtenMetadata;
+            document.sourceHasExif = result.writtenMetadata;
             applySource(document, result.source);
         };
         updateSource(document_);
@@ -602,7 +584,7 @@ void MainWindow::fileOperation(const QString &op) {
     QProgressDialog progress(IX_TEXT("Datei wird verarbeitet …"), QString(), 0, 0, this);
     progress.setCancelButton(nullptr);
     progress.setWindowModality(Qt::ApplicationModal);
-    struct FileResult { FileOperations::OperationResult operation; bool sourceUnchanged; SourceFileState target; };
+    struct FileResult { FileOperations::OperationResult operation; bool sourceUnchanged; ImageFileState target; };
     QFutureWatcher<FileResult> watcher;
     connect(&watcher, &QFutureWatcherBase::finished, &progress, &QDialog::accept);
     watcher.setFuture(QtConcurrent::run([=] {
@@ -613,7 +595,7 @@ void MainWindow::fileOperation(const QString &op) {
             source, target, revision);
         FileResult result{operation, false, {}};
         if (operation.applied && op != QStringLiteral("fileCopy")) {
-            result.target = observeSource(target);
+            result.target = observeImageFile(target);
             result.sourceUnchanged = operation.sourceRevision == revision &&
                                      operation.targetRevision == result.target.revision;
         }

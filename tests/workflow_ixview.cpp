@@ -87,7 +87,7 @@ class WorkflowTests : public QObject {
         ix::MainWindow window; window.show(); window.openPath(first);
         QTRY_VERIFY(!window.isBusy() && window.document().path == first);
         auto *index = window.findChild<ix::DirectoryIndexService *>(); QVERIFY(index);
-        QTRY_VERIFY(!index->isBusy());
+        QTRY_VERIFY_WITH_TIMEOUT(!index->isBusy(), 15000);
         window.dispatch(QStringLiteral("grayscale"));
         QTRY_VERIFY(!window.isBusy() && window.document().modified);
         int questions = 0;
@@ -199,7 +199,7 @@ class WorkflowTests : public QObject {
         ix::MainWindow window; window.show(); window.openPath(first);
         QTRY_VERIFY(!window.isBusy() && window.document().path==first);
         auto *index=window.findChild<ix::DirectoryIndexService *>(); QVERIFY(index);
-        QTRY_VERIFY(!index->isBusy());
+        QTRY_VERIFY_WITH_TIMEOUT(!index->isBusy(), 15000);
         window.dispatch(QStringLiteral("grayscale")); QTRY_VERIFY(!window.isBusy() && window.document().modified);
         window.dispatch(QStringLiteral("negative")); QTRY_VERIFY(!window.isBusy());
         window.dispatch(QStringLiteral("undo")); QTRY_VERIFY(!window.isBusy());
@@ -1743,13 +1743,14 @@ class WorkflowTests : public QObject {
             QVERIFY(dialog);
             const auto close = qScopeGuard([&] { dialog->reject(); });
             QTRY_VERIFY_WITH_TIMEOUT(dialog->property("catalogReady").toBool(),10000);
-            auto *list = dialog->findChild<QListWidget *>(QStringLiteral("catalogImages"));
+            auto *list = dialog->findChild<QListView *>(QStringLiteral("catalogImages"));
             QVERIFY(list);
-            QCOMPARE(list->count(), 3);
+            QCOMPARE(list->model()->rowCount(), 3);
             QHash<QString, QString> labels;
-            for (int row = 0; row < list->count(); ++row) {
-                const auto *item = list->item(row);
-                labels.insert(item->data(Qt::UserRole).toString(), item->text());
+            for (int row = 0; row < list->model()->rowCount(); ++row) {
+                const auto item = list->model()->index(row, 0);
+                labels.insert(item.data(Qt::UserRole).toString(), item.data().toString());
+                if (item.data(Qt::UserRole) == rated) list->setCurrentIndex(item);
             }
             // Capture before assertions so a failed baseline still has a visual.
             QVERIFY(dialog->grab().save(QStringLiteral(IX_WORKFLOW_OUTPUT "/library-style.png")));
@@ -1758,6 +1759,12 @@ class WorkflowTests : public QObject {
             QVERIFY(labels.value(rated).contains(IX_TEXT("Rot")));
             QVERIFY(!labels.value(marked).contains(QChar(0x2605)));
             QVERIFY(labels.value(marked).contains(IX_TEXT("Grün")));
+            auto *search = dialog->findChild<QLineEdit *>(QStringLiteral("catalogSearch"));
+            QVERIFY(search);
+            search->setText(QStringLiteral("rated.png"));
+            QTRY_COMPARE(list->model()->rowCount(), 1);
+            QCOMPARE(list->currentIndex().data(Qt::UserRole).toString(), rated);
+            QCOMPARE(list->selectionModel()->selectedIndexes().size(), 1);
         });
         ix::libraryDialog(nullptr, {plain, rated, marked}, [](QString) {});
     }
@@ -2439,6 +2446,7 @@ class WorkflowTests : public QObject {
         settings.setValue(QStringLiteral("fullscreen/screen"), QStringLiteral("disconnected-monitor"));
         settings.setValue(QStringLiteral("view/fit"), int(ix::ImageView::Fit::LargeOnly));
         ix::SettingsDialog options;
+        options.selectPage(QStringLiteral("fullscreen/fit"));
         auto *choice = options.findChild<QComboBox *>(QStringLiteral("fullscreen/fit"));
         auto *monitor = options.findChild<QComboBox *>(QStringLiteral("fullscreen/screen"));
         QVERIFY(choice && monitor);

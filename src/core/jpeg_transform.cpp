@@ -2,11 +2,11 @@
 // Copyright (C) 2026 IxView contributors
 #include "jpeg_transform.h"
 #include "image_document.h"
+#include "file_operations.h"
 #include "file_revision.h"
 #include "localization.h"
 #include <QFileInfo>
 #include <QFile>
-#include <QSaveFile>
 #include <memory>
 #include <turbojpeg.h>
 namespace ix {
@@ -18,7 +18,9 @@ QString transformJpeg(const QString &source, const QString &target, JpegTransfor
     const auto conflict = [&]() -> QString {
         if (imageFileKey(source) != sourceRevision)
             return IX_TEXT("Die Datei wurde während des Lesens verändert. Bitte erneut öffnen.");
-        if (targetRevision() != authorizedTarget)
+        const QFileInfo destination(target);
+        if (destination.isSymLink() || destination.isJunction() ||
+            (destination.exists() && !destination.isFile()) || targetRevision() != authorizedTarget)
             return IX_TEXT("Die Zieldatei wurde inzwischen verändert. Bitte vor dem Speichern erneut prüfen.");
         return {};
     };
@@ -94,19 +96,8 @@ QString transformJpeg(const QString &source, const QString &target, JpegTransfor
         if (!error.isEmpty())
             return error;
     }
-    QSaveFile file(target);
-    if (!file.open(QIODevice::WriteOnly))
-        return file.errorString();
-    if (file.write(encoded) != encoded.size()) {
-        file.cancelWriting();
-        return file.errorString();
-    }
-    if (const auto error = conflict(); !error.isEmpty()) {
-        file.cancelWriting();
-        return error;
-    }
-    if (!file.commit())
-        return file.errorString();
-    return {};
+    return writeAtomically(target, !authorizedTarget.isEmpty(), [&](QIODevice &file) {
+        return file.write(encoded) == encoded.size() ? QString() : file.errorString();
+    }, conflict);
 }
 } // namespace ix

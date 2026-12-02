@@ -246,6 +246,11 @@ QString AppStorage::applicationHome() {
     const auto home = QCoreApplication::instance()->property("ixStorageHome").toString();
     if (!home.isEmpty()) return home;
     QDir folder(QCoreApplication::applicationDirPath());
+#ifdef Q_OS_WIN
+    if (folder.dirName().compare(QStringLiteral("bin"), Qt::CaseInsensitive) == 0 &&
+        QFileInfo(folder.filePath(QStringLiteral("uxzview-portable-layout"))).isFile() && folder.cdUp())
+        return folder.absolutePath();
+#endif
 #ifdef Q_OS_MACOS
     if (folder.dirName() == QStringLiteral("MacOS")) {
         QDir bundle(folder);

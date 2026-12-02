@@ -5,6 +5,7 @@
 #include "core/batch_processor.h"
 #include "core/localization.h"
 #include "core/save_formats.h"
+#include "core/save_options.h"
 #include "platform_support.h"
 #include "settings_dialog.h"
 #include <QColorSpace>
@@ -801,10 +802,9 @@ BatchFileChanges batchDialog(QWidget *p, const QStringList &initial) {
     mode->setCurrentIndex(1);
     f->addRow(IX_TEXT("Arbeite als:"), mode);
     auto *format = new QComboBox;
-    for (const auto &c : CodecRegistry().capabilities())
-        if (c.write)
-            format->addItem(c.name, canonicalSaveFormat(c.extensions.first().toLatin1()));
-    format->setCurrentIndex(std::max(0, format->findData(QStringLiteral("png"))));
+    for (const auto &writer : writableSaveFormats())
+        format->addItem(writer.label, writer.id);
+    format->setCurrentIndex(std::max(0, format->findData(QByteArray("png"))));
     f->addRow(IX_TEXT("Zielformat:"), format);
     auto *quality = integer(f, IX_TEXT("Qualität (0–100):"), 95, 0, 100);
     quality->setObjectName(QStringLiteral("batchQuality"));
@@ -827,10 +827,15 @@ BatchFileChanges batchDialog(QWidget *p, const QStringList &initial) {
     v->addWidget(loss);
     const auto updateMode = [=] {
         const bool converting = mode->currentIndex() == 0;
-        for (auto *control : QList<QWidget *>{format, quality, targetKb, width, height, loss})
+        for (auto *control : QList<QWidget *>{format, width, height, loss})
             control->setEnabled(converting);
+        const bool targetSize = converting && saveCapabilities(format->currentData().toByteArray()).targetSize;
+        targetKb->setEnabled(targetSize);
+        quality->setEnabled(converting && (!targetSize || targetKb->value() == 0));
     };
     QObject::connect(mode, &QComboBox::currentIndexChanged, &d, [updateMode](int) { updateMode(); });
+    QObject::connect(format, &QComboBox::currentIndexChanged, &d, [updateMode](int) { updateMode(); });
+    QObject::connect(targetKb, &QSpinBox::valueChanged, &d, [updateMode](int) { updateMode(); });
     updateMode();
     auto *note = new QLabel(IX_TEXT(
         "Vorhandene Dateien werden übersprungen. Erfolgreiche Umbenennungen bleiben bei Abbruch bestehen."));
@@ -862,14 +867,13 @@ BatchFileChanges batchDialog(QWidget *p, const QStringList &initial) {
         for (int i = 0; i < files->count(); ++i)
             o.inputs << files->item(i)->text();
         o.outputDirectory = output->text();
-        o.format = format->currentData().toString().toLatin1();
+        o.format = format->currentData().toByteArray();
         o.namePattern = pattern->text();
         o.renameOnly = mode->currentIndex() == 1;
         o.allowLoss = loss->isChecked();
         o.quality = quality->value();
-        o.targetBytes = targetKb->value() > 0 ? qint64(targetKb->value()) * 1024 : 0;
-        if (width->value() && height->value())
-            o.resizeTo = {width->value(), height->value()};
+        o.targetBytes = targetKb->isEnabled() ? qint64(targetKb->value()) * 1024 : 0;
+        o.resizeTo = {width->value(), height->value()};
         cancellation->store(false);
         running = true;
         start->setText(IX_TEXT("Abbrechen"));

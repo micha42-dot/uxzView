@@ -90,8 +90,8 @@ Desktop CI prints these on failure and uploads all `*test-results.*` plus CTest
 logs even when compilation or testing fails. Inspect `workflow-test-results.txt`
 before diagnosing a workflow-suite failure from its exit code alone.
 
-Python release fixtures use self-cleaning platform temporary directories and do
-not depend on CMake having created `tests/output`. UI save-dialog tests must use
+Python release fixtures use self-cleaning platform temporary directories. Qt
+test images and capability data go into `test-output` in the selected build directory. UI save-dialog tests must use
 isolated destinations, select the Qt file-name editor explicitly, and submit
 only once; do not silence application overwrite warnings to automate a test.
 On macOS, Qt's About box can be modeless, so observe and close its visible window
@@ -115,6 +115,9 @@ the stored timestamp after closing. A compressed image's changed dimensions
 do not guarantee changed byte length or a distinct native file revision.
 
 ## Diagnose and measure
+
+Set `IX_PROFILE_SAVE=1` to log separate timings for save dialog preparation and
+encoder discovery and warmup. Compare cold processes on the same Qt platform.
 
 For intermittent first-image delays, use
 `python scripts/measure_first_open.py --platform windows --samples 3` on Windows
@@ -140,7 +143,7 @@ Toolbar artwork lives in `src/ui/icons.cpp`: original 24-unit vectors with round
 - For stale results/lost edits, inspect the activity phase, worker mode and generation. Fix ownership/transition problems instead of merely hiding a command.
 - For fullscreen timing, set `IX_PROFILE_TRANSITIONS=1` for a native test, then unset it. Logs include snapshot, cover-ready, restore and total times. Compositor timing is not a visual guarantee.
 - Use `ixview_benchmarks` and [PERFORMANCE.md](PERFORMANCE.md) for speed work. Retain before/after builds, alternate equivalent runs, distinguish cold/warm caches and avoid simultaneous builds/tests. Report regressions too.
-- Keep generated logs/fixtures in `build` or `tests/output`; do not commit private images or profiles.
+- Keep generated logs and test fixtures in the selected build directory. Keep private images and profiles outside commits.
 
 For directory-filter measurements, use:
 

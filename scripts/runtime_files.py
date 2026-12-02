@@ -4,6 +4,12 @@ from pathlib import Path
 import shutil
 
 
+def runtime_bin(root):
+    root = Path(root)
+    folder = root / 'bin'
+    return folder if (folder / 'uxzview-portable-layout').is_file() else root
+
+
 def private_part(name):
     name = name.casefold()
     return (name in {'ixview-data', 'portable.mode', '.ixview-portable.lock'}

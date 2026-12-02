@@ -56,9 +56,9 @@ QString ImageCatalog::write(const QJsonObject &object) const {
         return file.errorString();
     return {};
 }
-QJsonObject ImageCatalog::records() const {
+QJsonObject ImageCatalog::records(QString *error) const {
     QMutexLocker guard(&catalogMutex);
-    return read();
+    return read(error);
 }
 QJsonObject ImageCatalog::record(const QString &path) const {
     QMutexLocker guard(&catalogMutex);
@@ -103,8 +103,12 @@ QString ImageCatalog::relocate(const QString &from, const QString &to) {
     if (!storageError.isEmpty())
         return storageError;
     auto value = object.take(key(from));
-    if (value.isUndefined()) return {};
-    object.insert(key(to), value);
+    const auto target = key(to);
+    if (value.isUndefined()) {
+        if (object.take(target).isUndefined()) return {};
+    } else {
+        object.insert(target, value);
+    }
     return write(object);
 }
 QString ImageCatalog::relocate(const QList<QPair<QString, QString>> &moves) {
@@ -118,7 +122,7 @@ QString ImageCatalog::relocate(const QList<QPair<QString, QString>> &moves) {
     const auto snapshot = read(&storageError);
     if (!storageError.isEmpty()) return storageError;
     if (std::none_of(moves.cbegin(), moves.cend(), [&](const auto &move) {
-        return snapshot.contains(key(move.first));
+        return snapshot.contains(key(move.first)) || snapshot.contains(key(move.second));
     })) return {};
     // Apply the ordered operations in a tree, not repeated sorted-JSON-array
     // inserts/removals. Reused names must not merge unrelated file identities.
@@ -126,10 +130,14 @@ QString ImageCatalog::relocate(const QList<QPair<QString, QString>> &moves) {
     for (auto it = snapshot.constBegin(); it != snapshot.constEnd(); ++it) records.insert(it.key(), it.value());
     for (const auto &move : moves) {
         const auto from = records.find(key(move.first));
-        if (from == records.end()) continue;
+        const auto target = key(move.second);
+        if (from == records.end()) {
+            records.remove(target);
+            continue;
+        }
         auto value = from.value();
         records.erase(from);
-        records.insert(key(move.second), std::move(value));
+        records.insert(target, std::move(value));
     }
     QJsonObject updated;
     for (auto it = records.cbegin(); it != records.cend(); ++it) updated.insert(it.key(), it.value());

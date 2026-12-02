@@ -59,8 +59,8 @@ jobs:
             dist/SHA256.json
             build/*test-results.*
             build/Testing/Temporary/*.log
-            tests/output/*.png
-            tests/output/format-capabilities.json
+            build/test-output/*.png
+            build/test-output/format-capabilities.json
   unix:
     name: ${{ matrix.name }}
     strategy:
@@ -215,6 +215,13 @@ jobs:
             exit 1
           fi
           timeout 30s build/native/ixview_saving_tests -platform wayland waylandSaveOpensOneResizableWindow
+      - name: X11 clipboard and save layout
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          xvfb-run -a timeout 60s build/native/ixview_ui_quality_tests -platform xcb pasteAvailabilityDoesNotReadPayloads
+          QT_SCALE_FACTOR=1.5 xvfb-run -a timeout 60s build/native/ixview_saving_tests -platform xcb companionProfilesFitBeforeFirstShow
       - name: Install runtime
         shell: bash
         run: |
@@ -283,5 +290,39 @@ jobs:
             build/native/installed-image-probe.log
             build/native/installed-version.log
             build/native/installed-modules.log
-            tests/output/*.png
-            tests/output/format-capabilities.json
+            build/native/test-output/*.png
+            build/native/test-output/format-capabilities.json
+  sanitizers:
+    name: Decoder sanitizers (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Install build dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y ninja-build libturbojpeg0-dev libtiff-dev libexiv2-dev libraw-dev liblcms2-dev libgl1-mesa-dev libxkbcommon-dev libfontconfig1-dev
+      - uses: jurplel/install-qt-action@v4
+        with:
+          setup-python: false
+          version: '6.8.3'
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: qtimageformats qtpdf
+          archives: qtbase qtsvg qttools qttranslations icu
+          cache: true
+      - name: Build decoder tests with ASan and UBSan
+        run: |
+          cmake -S . -B build/sanitizers -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DIX_ENABLE_SANITIZERS=ON "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR"
+          cmake --build build/sanitizers --target ixview_quality_tests --parallel 3
+      - name: Run decoder suite
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: ctest --test-dir build/sanitizers -R '^ixview_quality_tests$' --output-on-failure
+      - name: Print complete test diagnostics
+        if: failure()
+        run: python scripts/report_test_logs.py --build-dir build/sanitizers

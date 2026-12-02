@@ -15,7 +15,8 @@ For a new, separate portable profile, start üxzView once with `--portable`, or 
 ## Files and moving the app
 
 ```text
-uxzView.exe                 # Windows; uxzView on Linux
+uxzView.exe                 # Windows launcher; uxzView on Linux
+bin/                        # Portable Windows viewer, DLLs and Qt plugins
 portable.mode
 tools/                      # Included QR/OCR tools and language models
 IxView-data/
@@ -27,7 +28,7 @@ IxView-data/
   location.json
 ```
 
-On macOS, `tools`, `portable.mode` and `IxView-data` live beside `uxzView.app`, outside its signed bundle. On Linux, they live beside the actual executable. Native Linux/macOS runs still need validation. The former IxView storage identifiers are deliberately retained, so existing profiles keep working after the rename to üxzView.
+On Windows, start `uxzView.exe` in the package root. The viewer and its DLLs are in `bin`, while `tools`, `portable.mode` and `IxView-data` live in the package root. On macOS, those three entries live beside `uxzView.app`. On Linux, they live beside the actual executable. Existing profile identifiers carry across these layouts.
 
 Close üxzView, then move or copy the application **together with** `portable.mode` and the complete `IxView-data` and `tools` folders. Keep `location.json`: it lets üxzView update references to files inside the old application folder, including recent images carried with the folder. External image paths stay external.
 

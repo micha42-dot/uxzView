@@ -1,6 +1,20 @@
 # Änderungen
 
-## Unreleased
+## 0.6.0
+
+- Die Menüs für zuletzt geöffnete und gespeicherte Dateien sowie für
+  Freistellverhältnisse verwenden ihre Einträge beim erneuten Öffnen wieder.
+  Änderungen an Verlauf, eigenen Verhältnissen, Auswahl und Sprache werden übernommen.
+- Beim Bestätigen der Einstellungen werden nur geänderte Dialogwerte geschrieben.
+  Beim Wechsel in ein neues portables Profil werden auch die Einstellungen anderer Funktionen übernommen.
+- Das Fenster für Speicheroptionen erhält auch bei 200 % Windows-Skalierung
+  vor dem Einblenden die Höhe seiner sichtbaren Bedienelemente.
+- Nachbarvorschauen öffnen den exakten Dateipfad. Verschwindet eine Datei,
+  entfällt die Suche nach Ersatzdateien mit angehängter Endung.
+- Im portablen Windows-Paket startet `uxzView.exe` den Viewer aus `bin`.
+  DLLs und Qt-Plug-ins liegen dort zusammen. Werkzeuge und portable Profile
+  verwenden weiterhin das Programmverzeichnis als Bezugspunkt. Der
+  Erweiterungsmanager findet daneben abgelegte lokale Werkzeugkataloge.
 
 - Target-size optimization prepares the export pixels (ICC drop, alpha flatten)
   once and shares the copy across all quality probes instead of repeating the

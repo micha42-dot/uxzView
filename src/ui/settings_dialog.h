@@ -4,6 +4,7 @@
 #include <QDialog>
 #include <QMap>
 class QCheckBox;
+class QFormLayout;
 class QSpinBox;
 class QComboBox;
 class QDoubleSpinBox;
@@ -25,6 +26,8 @@ class SettingsDialog : public QDialog {
     bool eventFilter(QObject *object, QEvent *event) override;
 
   private:
+    void configureControls(QWidget *root);
+    void buildFullscreenPage(QFormLayout *form);
     QMap<QString, QCheckBox *> checks_;
     QMap<QString, QSpinBox *> integers_;
     QComboBox *fit_, *sort_, *iconSize_, *language_, *previewBackground_, *theme_, *fullscreenFit_, *fullscreenScreen_;
@@ -37,9 +40,9 @@ class SettingsDialog : public QDialog {
     QStackedWidget *pages_;
     QKeySequenceEdit *captureShortcut_;
     QDoubleSpinBox *seconds_;
-    CropRatioEditor *cropRatios_;
+    CropRatioEditor *cropRatios_ = nullptr;
     QCheckBox *portable_;
-    FullscreenInfoEditor *fullscreenInfo_;
+    FullscreenInfoEditor *fullscreenInfo_ = nullptr;
     QString storageHome_;
     QColor background_, fullscreenBackground_;
 };

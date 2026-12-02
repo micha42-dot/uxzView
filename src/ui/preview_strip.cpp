@@ -20,6 +20,8 @@ PreviewStrip::PreviewStrip(QWidget *parent) : QWidget(parent) {
     row_->setContentsMargins(0, 0, 0, 0);
     row_->setSpacing(6);
     row_->setSizeConstraint(QLayout::SetMinimumSize);
+    row_->addStretch();
+    row_->addStretch();
     currentMarker_ = new QLabel(contents);
     currentMarker_->setAlignment(Qt::AlignCenter);
     currentMarker_->setFixedWidth(64);
@@ -92,7 +94,7 @@ void PreviewStrip::applySettings() {
         if (!button->property("previewImageKey").isValid())
             button->setIcon(uiIcon(QStringLiteral("image"), palette()));
     }
-    if ((countsChanged || row_->isEmpty()) && !isHidden())
+    if (countsChanged && !isHidden())
         rebuild();
 }
 void PreviewStrip::stop() {
@@ -101,34 +103,40 @@ void PreviewStrip::stop() {
     service_.cancel();
 }
 void PreviewStrip::rebuild(bool reset) {
-    stop();
+    ++generation_;
+    if (reset) service_.cancel();
     needsRefresh_ = false;
-    auto previousButtons = std::move(buttons_);
-    buttons_ = {};
-    while (auto *item = row_->takeAt(0)) {
-        if (item->widget() != currentMarker_ && !qobject_cast<QToolButton *>(item->widget()))
-            delete item->widget();
-        delete item;
-    }
-    row_->addStretch();
-    currentMarker_->hide();
     if (current_ < 0 || current_ >= files_.size()) {
-        qDeleteAll(previousButtons);
-        row_->addStretch();
+        service_.cancel();
+        qDeleteAll(buttons_);
+        buttons_.clear();
+        currentMarker_->hide();
         return;
     }
     const int first = std::max(0, current_ - previous_),
               last = std::min(int(files_.size()) - 1, current_ + next_);
+    // Keep the visual order independent of the nearest-first decoder queue.
+    QStringList visible;
+    for (int distance = 1; distance <= std::max(previous_, next_); ++distance)
+        for (int index : {current_ + distance, current_ - distance})
+            if (index >= first && index <= last) visible.append(files_.at(index));
+    for (auto it = buttons_.begin(); it != buttons_.end();) {
+        if (reset || !visible.contains(it.key())) {
+            delete it.value();
+            it = buttons_.erase(it);
+        } else ++it;
+    }
     for (int index = first; index <= last; ++index) {
+        const int position = 1 + index - first; // after the leading stretch
         if (index == current_) {
             currentMarker_->setText(QStringLiteral("%1 / %2").arg(index + 1).arg(files_.size()));
             currentMarker_->setToolTip(files_.at(index));
-            row_->addWidget(currentMarker_);
+            if (row_->indexOf(currentMarker_) != position) row_->insertWidget(position, currentMarker_);
             currentMarker_->show();
             continue;
         }
         const auto path = files_.at(index);
-        auto *button = reset ? nullptr : previousButtons.take(path);
+        auto *button = buttons_.value(path);
         if (!button) {
             button = new QToolButton;
             button->setObjectName(QStringLiteral("neighborPreview"));
@@ -140,20 +148,11 @@ void PreviewStrip::rebuild(bool reset) {
             button->setToolTip(path);
             button->setIcon(uiIcon(QStringLiteral("image"), palette()));
             connect(button, &QToolButton::clicked, this, [this, path] { emit openRequested(path); });
+            button->setAutoRaise(flatButtons_);
+            buttons_.insert(path, button);
         }
-        button->setAutoRaise(flatButtons_);
-        row_->addWidget(button);
-        buttons_.insert(path, button);
+        if (row_->indexOf(button) != position) row_->insertWidget(position, button);
     }
-    qDeleteAll(previousButtons);
-    row_->addStretch();
-    // The row stays in file order. Decode nearest neighbors first, with the
-    // next image preferred; speculative full pixels retain that priority too.
-    int priority = 0;
-    for (int distance = 1; distance <= std::max(previous_, next_); ++distance)
-        for (int index : {current_ + distance, current_ - distance}) {
-            if (index < first || index > last) continue;
-            service_.request(files_.at(index), {68, 50}, generation_, priority++);
-        }
+    service_.setVisiblePaths(visible, {68, 50}, generation_);
 }
 } // namespace ix

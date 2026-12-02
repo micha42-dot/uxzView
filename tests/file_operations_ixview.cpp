@@ -110,6 +110,33 @@ class FileOperationTests : public QObject {
         QCOMPARE(get(catalog), original);
         QCOMPARE(ix::imageFileKey(catalog), revision);
     }
+    void unindexedMovesClearOldTargetAnnotations() {
+        QTemporaryDir folder;
+        const auto prior = qApp->property("ixStorageData");
+        const auto restore = qScopeGuard([&] { qApp->setProperty("ixStorageData", prior); });
+        qApp->setProperty("ixStorageData", folder.filePath(QStringLiteral("data")));
+        ix::ImageCatalog catalog;
+        const auto source = folder.filePath(QStringLiteral("first"));
+        const auto target = folder.filePath(QStringLiteral("reused"));
+        const auto second = folder.filePath(QStringLiteral("second"));
+        const auto third = folder.filePath(QStringLiteral("third"));
+        const auto next = folder.filePath(QStringLiteral("next"));
+        const auto final = folder.filePath(QStringLiteral("final"));
+        for (const auto &path : {source, second, third}) QVERIFY(put(path, "new pixels"));
+        QVERIFY(catalog.setAnnotations({target, next, final}, 5, QStringLiteral("red")).isEmpty());
+        const auto single = ix::FileOperations().perform(QStringLiteral("move"), source, target);
+        QVERIFY(single.applied);
+        QVERIFY(single.warning.isEmpty());
+        QVERIFY(catalog.record(target).isEmpty());
+
+        ix::FileOperations::CatalogBatch batch;
+        ix::FileOperations operations({}, {}, &batch);
+        QVERIFY(operations.perform(QStringLiteral("move"), second, next).applied);
+        QVERIFY(operations.perform(QStringLiteral("move"), third, final).applied);
+        QVERIFY(batch.commit().isEmpty());
+        QVERIFY(catalog.record(next).isEmpty());
+        QVERIFY(catalog.record(final).isEmpty());
+    }
     void rejectsStaleSourceAuthorization_data() {
         QTest::addColumn<QString>("kind");
         for (const auto *kind : {"copy", "move", "delete"}) QTest::newRow(kind) << QString::fromLatin1(kind);
@@ -151,6 +178,21 @@ class FileOperationTests : public QObject {
         QCOMPARE(get(source),QByteArray("original source"));
         QCOMPARE(get(directory ? target+QStringLiteral("/keep") : target),
                  directory ? QByteArray("keep") : QByteArray("other writer"));
+    }
+    void atomicPublicationRefusesAnAlreadyClaimedName() {
+        QTemporaryDir folder;
+        const auto target = folder.filePath(QStringLiteral("output.png"));
+        bool peerPublished = false;
+        const auto error = ix::writeAtomically(target, false, [](QIODevice &file) {
+            return file.write("new export") == 10 ? QString() : file.errorString();
+        }, [&] {
+            peerPublished = put(target, "other writer");
+            return QString();
+        });
+        QVERIFY(peerPublished);
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(get(target), QByteArray("other writer"));
+        QCOMPARE(QDir(folder.path()).entryList(QDir::Files | QDir::Hidden), QStringList{QStringLiteral("output.png")});
     }
 #ifdef Q_OS_LINUX
     void crossVolumeMovePublishesCompleteFile() {

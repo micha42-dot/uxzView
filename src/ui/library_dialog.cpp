@@ -6,6 +6,7 @@
 #include "core/preview_service.h"
 #include "icons.h"
 #include "worker_wait.h"
+#include <QCache>
 #include <QScopeGuard>
 #include <QtConcurrent>
 #include <QtWidgets>
@@ -26,6 +27,101 @@ class ViewportObserver final : public QObject {
 
   private:
     std::function<void()> changed_;
+};
+
+class CatalogImages final : public QAbstractListModel {
+  public:
+    CatalogImages(const QStringList &paths, QStringList colors, QStringList labels, QIcon placeholder, QObject *parent)
+        : QAbstractListModel(parent), paths_(paths), colors_(std::move(colors)), labels_(std::move(labels)),
+          placeholder_(std::move(placeholder)) {
+        for (int row = 0; row < paths_.size(); ++row) {
+            const QFileInfo file(paths_.at(row));
+            keys_.append(file.absoluteFilePath());
+            names_.append(file.fileName());
+            rows_.insert(paths_.at(row), row);
+        }
+    }
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(paths_.size()); }
+    QJsonObject record(int row) const { return snapshot_.value(keys_.at(row)).toObject(); }
+    QVariant data(const QModelIndex &index, int role) const override {
+        if (!index.isValid()) return {};
+        const auto row = index.row();
+        const auto &path = paths_.at(row);
+        switch (role) {
+        case Qt::UserRole: return path;
+        case Qt::SizeHintRole: return QSize(160, 132);
+        case Qt::TextAlignmentRole: return int(Qt::AlignHCenter);
+        case Qt::DecorationRole: {
+            const auto *icon = icons_.object(path);
+            return icon && !icon->isNull() ? *icon : placeholder_;
+        }
+        case Qt::ToolTipRole: return path + QLatin1Char('\n') + record(row).value(QStringLiteral("metadataText")).toString();
+        case Qt::DisplayRole: {
+            const auto metadata = record(row);
+            QStringList annotations;
+            const int stars = std::clamp(metadata.value(QStringLiteral("rating")).toInt(), 0, 5);
+            if (stars) annotations.append(QString(stars, QChar(0x2605)));
+            const auto color = colors_.indexOf(metadata.value(QStringLiteral("color")).toString());
+            if (color > 0) annotations.append(labels_.at(color));
+            return annotations.isEmpty() ? names_.at(row)
+                : names_.at(row) + QLatin1Char('\n') + annotations.join(QStringLiteral(" · "));
+        }
+        default: return {};
+        }
+    }
+    void setSnapshot(QJsonObject snapshot) {
+        snapshot_ = std::move(snapshot);
+        icons_.clear();
+        if (rowCount()) emit dataChanged(index(0), index(rowCount() - 1));
+    }
+    void setThumbnail(const QString &path, const QImage &image) {
+        const auto row = rows_.constFind(path);
+        if (row == rows_.cend()) return;
+        if (image.isNull()) {
+            icons_.insert(path, new QIcon, 1);
+        } else {
+            icons_.insert(path, new QIcon(QPixmap::fromImage(image)), 4 * image.width() * image.height());
+            emit dataChanged(index(row.value()), index(row.value()), {Qt::DecorationRole});
+        }
+    }
+    bool hasPreview(const QString &path) const { return icons_.contains(path); }
+  private:
+    QStringList paths_, colors_, labels_, keys_, names_;
+    QHash<QString, int> rows_;
+    QCache<QString, QIcon> icons_{16 * 1024 * 1024};
+    QIcon placeholder_;
+    QJsonObject snapshot_;
+};
+
+class CatalogFilter final : public QSortFilterProxyModel {
+  public:
+    CatalogFilter(CatalogImages *images, QObject *parent) : QSortFilterProxyModel(parent), images_(images) {
+        setDynamicSortFilter(false);
+        setSourceModel(images);
+    }
+    void update(QStringList terms, int minimum, QString color) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+        beginFilterChange();
+#endif
+        terms_ = std::move(terms);
+        minimum_ = minimum;
+        color_ = std::move(color);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+        endFilterChange(Direction::Rows);
+#else
+        invalidateRowsFilter();
+#endif
+    }
+  protected:
+    bool filterAcceptsRow(int row, const QModelIndex &) const override {
+        return ImageCatalog::matches(images_->index(row).data(Qt::UserRole).toString(), images_->record(row),
+                                     terms_, minimum_, color_);
+    }
+  private:
+    CatalogImages *images_;
+    QStringList terms_;
+    int minimum_ = 0;
+    QString color_;
 };
 
 } // namespace
@@ -58,15 +154,19 @@ void libraryDialog(QWidget *parent, const QStringList &requestedFiles, const std
     color->addItems(labels);
     filters->addWidget(color);
     layout->addLayout(filters);
-    auto *list = new QListWidget;
+    auto *list = new QListView;
     list->setObjectName(QStringLiteral("catalogImages"));
     list->setViewMode(QListView::IconMode);
     list->setResizeMode(QListView::Adjust);
     list->setMovement(QListView::Static);
+    list->setLayoutMode(QListView::Batched);
     list->setIconSize({128, 96});
     list->setGridSize({170, 140});
     list->setSelectionMode(QAbstractItemView::ExtendedSelection);
     list->setUniformItemSizes(true);
+    auto *images = new CatalogImages(files, colors, labels, uiIcon(QStringLiteral("image"), list->palette()), list);
+    auto *filtered = new CatalogFilter(images, list);
+    list->setModel(filtered);
     layout->addWidget(list, 1);
     auto *annotation = new QHBoxLayout;
     auto *rating = new QSpinBox;
@@ -86,6 +186,7 @@ void libraryDialog(QWidget *parent, const QStringList &requestedFiles, const std
     layout->addLayout(annotation);
     auto *status = new QLabel;
     status->setObjectName(QStringLiteral("catalogStatus"));
+    status->setTextFormat(Qt::PlainText);
     status->hide();
     status->setWordWrap(true);
     layout->addWidget(status);
@@ -97,10 +198,14 @@ void libraryDialog(QWidget *parent, const QStringList &requestedFiles, const std
     PreviewService previews;
     int generation = 0;
     QSet<QString> requested;
-    QHash<QString, QListWidgetItem *> items;
     ImageCatalog catalog;
-    QJsonObject snapshot;
-    QFutureWatcher<QJsonObject> snapshotLoader;
+    struct CatalogRead { QJsonObject records; QString error; };
+    const auto readCatalog = [catalog] {
+        CatalogRead result;
+        result.records = catalog.records(&result.error);
+        return result;
+    };
+    QFutureWatcher<CatalogRead> snapshotLoader;
     bool catalogReady = false, catalogBusy = false;
     dialog.setProperty("catalogReady", false);
     const auto enableCatalog = [&](bool enabled) {
@@ -112,7 +217,7 @@ void libraryDialog(QWidget *parent, const QStringList &requestedFiles, const std
         const auto viewport = list->viewport()->rect();
         if (viewport.isEmpty())
             return;
-        int first = list->count(), last = -1;
+        int first = filtered->rowCount(), last = -1;
         // Corners often hit gaps between icon cells. Sample inside the viewport
         // and include adjoining rows for partially visible cells.
         const int dx = std::max(1, list->gridSize().width() / 2),
@@ -130,13 +235,13 @@ void libraryDialog(QWidget *parent, const QStringList &requestedFiles, const std
             return;
         const int columns = viewport.width() / std::max(1, list->gridSize().width()) + 2;
         first = std::max(0, first - columns);
-        last = std::min(list->count() - 1, last + columns);
+        last = std::min(filtered->rowCount() - 1, last + columns);
         for (int r = first; r <= last; ++r) {
-            auto *item = list->item(r);
-            if (!list->visualItemRect(item).intersects(viewport))
+            const auto item = filtered->index(r, 0);
+            if (!list->visualRect(item).intersects(viewport))
                 continue;
-            auto path = item->data(Qt::UserRole).toString();
-            if (!requested.contains(path)) {
+            auto path = item.data(Qt::UserRole).toString();
+            if (!requested.contains(path) && !images->hasPreview(path)) {
                 requested.insert(path);
                 previews.request(path, {128, 96}, generation);
             }
@@ -151,42 +256,21 @@ void libraryDialog(QWidget *parent, const QStringList &requestedFiles, const std
     auto reload = [&] {
         previews.cancel();
         ++generation;
-        items.clear();
         requested.clear();
-        list->clear();
         const auto terms = search->text().simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
-        const auto placeholder = uiIcon(QStringLiteral("image"), list->palette());
-        const auto filterColor = colors.at(color->currentIndex());
-        for (const auto &path : files) {
-            const QFileInfo info(path);
-            const auto data = snapshot.value(info.absoluteFilePath()).toObject();
-            if (!ImageCatalog::matches(path, data, terms, minimum->value(), filterColor))
-                continue;
-            QStringList annotations;
-            const int stars = std::clamp(data.value(QStringLiteral("rating")).toInt(), 0, 5);
-            if (stars)
-                annotations.append(QString(stars, QChar(0x2605)));
-            const auto colorIndex = colors.indexOf(data.value(QStringLiteral("color")).toString());
-            if (colorIndex > 0)
-                annotations.append(labels.at(colorIndex));
-            auto label = info.fileName();
-            if (!annotations.isEmpty())
-                label += QLatin1Char('\n') + annotations.join(QStringLiteral(" · "));
-            auto *item = new QListWidgetItem(label, list);
-            item->setSizeHint({160, 132});
-            item->setTextAlignment(Qt::AlignHCenter);
-            item->setIcon(placeholder);
-            item->setData(Qt::UserRole, path);
-            item->setToolTip(path + QLatin1Char('\n') +
-                             data.value(QStringLiteral("metadataText")).toString());
-            items.insert(path, item);
-        }
+        filtered->update(terms, minimum->value(), colors.at(color->currentIndex()));
         visible.start();
+    };
+    const auto refreshSnapshot = [&](QJsonObject records) {
+        images->setSnapshot(std::move(records));
+        reload();
     };
     QObject::connect(&previews, &PreviewService::ready, &dialog,
                      [&](const QString &path, const QImage &image, int token) {
-                         if (token == generation && items.contains(path) && !image.isNull())
-                             items[path]->setIcon(QPixmap::fromImage(image));
+                         if (token == generation) {
+                             requested.remove(path);
+                             images->setThumbnail(path, image);
+                         }
                      });
     QObject::connect(list->verticalScrollBar(), &QScrollBar::valueChanged, &dialog, [&] { visible.start(); });
     QTimer searchDelay;
@@ -196,16 +280,14 @@ void libraryDialog(QWidget *parent, const QStringList &requestedFiles, const std
     QObject::connect(search, &QLineEdit::textChanged, &dialog, [&] { searchDelay.start(); });
     QObject::connect(minimum, &QSpinBox::valueChanged, &dialog, [&] { reload(); });
     QObject::connect(color, &QComboBox::currentIndexChanged, &dialog, [&] { reload(); });
-    QObject::connect(list, &QListWidget::itemDoubleClicked, &dialog, [&](QListWidgetItem *item) {
-        auto path = item->data(Qt::UserRole).toString();
+    QObject::connect(list, &QListView::doubleClicked, &dialog, [&](const QModelIndex &item) {
+        auto path = item.data(Qt::UserRole).toString();
         dialog.accept();
         open(path);
     });
-    QObject::connect(list, &QListWidget::currentItemChanged, &dialog, [&](QListWidgetItem *item) {
-        if (!item)
-            return;
-        auto data =
-            snapshot.value(QFileInfo(item->data(Qt::UserRole).toString()).absoluteFilePath()).toObject();
+    QObject::connect(list->selectionModel(), &QItemSelectionModel::currentChanged, &dialog, [&](const QModelIndex &item) {
+        if (!item.isValid()) return;
+        const auto data = images->record(filtered->mapToSource(item).row());
         rating->setValue(data.value(QStringLiteral("rating")).toInt());
         mark->setCurrentIndex(
             std::max(0, int(colors.indexOf(data.value(QStringLiteral("color")).toString()))));
@@ -215,17 +297,18 @@ void libraryDialog(QWidget *parent, const QStringList &requestedFiles, const std
         catalogBusy = true;
         const auto release = qScopeGuard([&] { catalogBusy = false; });
         QStringList paths;
-        for (auto *item : list->selectedItems())
-            paths.append(item->data(Qt::UserRole).toString());
-        const auto result = runGuiWorker([catalog, paths, value = rating->value(),
+        for (const auto &item : list->selectionModel()->selectedIndexes())
+            paths.append(item.data(Qt::UserRole).toString());
+        if (paths.isEmpty()) return;
+        auto result = runGuiWorker([catalog, readCatalog, paths, value = rating->value(),
                                           colorValue = colors[mark->currentIndex()]]() mutable {
             const auto error = catalog.setAnnotations(paths, value, colorValue);
-            return std::pair{error, catalog.records()};
+            return error.isEmpty() ? readCatalog() : CatalogRead{{}, error};
         });
-        if (!result.first.isEmpty())
-            QMessageBox::warning(&dialog, IX_TEXT("Bildkatalog"), localized(result.first));
-        snapshot = result.second;
-        reload();
+        if (!result.error.isEmpty())
+            QMessageBox::warning(&dialog, IX_TEXT("Bildkatalog"), localized(result.error));
+        else
+            refreshSnapshot(std::move(result.records));
     });
     auto run = [&](int kind) {
         if (!catalogReady || catalogBusy) return;
@@ -269,7 +352,7 @@ void libraryDialog(QWidget *parent, const QStringList &requestedFiles, const std
             };
             if (kind == 0) {
                 result.error = catalog.index(files, cancel, report);
-                result.records = catalog.records();
+                if (result.error.isEmpty()) result.records = catalog.records(&result.error);
             } else
                 result.duplicates = ImageCatalog::duplicates(files, kind == 2, 6, cancel, report);
             return result;
@@ -283,8 +366,7 @@ void libraryDialog(QWidget *parent, const QStringList &requestedFiles, const std
         if (!result.error.isEmpty())
             QMessageBox::warning(&dialog, IX_TEXT("Bildkatalog"), result.error);
         if (kind == 0) {
-            snapshot = std::move(result.records);
-            reload();
+            if (result.error.isEmpty()) refreshSnapshot(std::move(result.records));
             status->setText(completed && result.error.isEmpty() ? IX_TEXT("Metadatenindex aktualisiert.")
                                                                : QString());
             status->setVisible(!status->text().isEmpty());
@@ -352,15 +434,17 @@ void libraryDialog(QWidget *parent, const QStringList &requestedFiles, const std
     QObject::connect(near, &QPushButton::clicked, &dialog, [&] { run(2); });
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     QObject::connect(&snapshotLoader, &QFutureWatcherBase::finished, &dialog, [&] {
-        snapshot = snapshotLoader.future().takeResult();
-        reload();
+        auto result = snapshotLoader.future().takeResult();
+        refreshSnapshot(std::move(result.records));
+        status->setText(localized(result.error));
+        status->setVisible(!result.error.isEmpty());
         catalogReady = true;
         enableCatalog(true);
         dialog.setProperty("catalogReady", true);
         dialog.unsetCursor();
     });
     dialog.setCursor(Qt::BusyCursor);
-    snapshotLoader.setFuture(QtConcurrent::run([catalog] { return catalog.records(); }));
+    snapshotLoader.setFuture(QtConcurrent::run(readCatalog));
     dialog.exec();
     QObject::disconnect(&snapshotLoader, nullptr, &dialog, nullptr);
     visible.stop();

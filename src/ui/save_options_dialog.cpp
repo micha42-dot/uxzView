@@ -373,7 +373,12 @@ void SaveOptionsDialog::freezeSizeToLayout() {
     setFixedWidth(finalSize.width());
     setMinimumHeight(0);
     setMaximumHeight(QWIDGETSIZE_MAX);
-    adjustSize();
+    // QWidget::adjustSize caps a window at two thirds of the screen. At
+    // 200% DPI that can be shorter than its rows even when they fit on the
+    // desktop. Use the actual layout height before mapping the native window.
+    const int rowHeight = layout()->hasHeightForWidth() ? layout()->totalHeightForWidth(width())
+                                                        : sizeHint().height();
+    resize(width(), qMax(rowHeight, minimumSizeHint().height()));
 }
 
 void SaveOptionsDialog::preCreateSurface() {
@@ -475,7 +480,6 @@ void SaveOptionsDialog::preparePlacement(QWidget *nativeDialog, const QPoint &re
         autoPlaced_ = false;
         return;
     }
-    adjustSize();
     const QRect screen = this->screen() ? this->screen()->availableGeometry() : QRect();
     // Native save dialogs are ~ 0.9 * screen width but never wider than 1100 px;
     // the companion sits right of its right edge, or left of it when tight.

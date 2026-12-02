@@ -23,7 +23,7 @@ class ImageCatalog {
     QString path() const {
         return file_;
     }
-    QJsonObject records() const;
+    QJsonObject records(QString *error = nullptr) const;
     QJsonObject record(const QString &path) const;
     QString setAnnotation(const QString &path, int rating, const QString &color);
     QString setAnnotations(const QStringList &paths, int rating, const QString &color);

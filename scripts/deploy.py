@@ -1,4 +1,4 @@
-import pathlib, struct, shutil, os, json
+import argparse, pathlib, struct, shutil, os, json
 from build_heif import build as build_heif
 from build_avif import build as build_avif
 from build_exiv2 import build as build_exiv2
@@ -7,38 +7,48 @@ from bundle_tools import prepare as bundle_tools
 from source_archive import documentation_files
 from native_dependencies import install_notices
 root=pathlib.Path(__file__).resolve().parents[1]
-sdk=root/'.deps/sdk/ucrt64'; dest=root/'dist/uxzView'
+parser=argparse.ArgumentParser(description='Assemble a portable Windows runtime')
+parser.add_argument('--build-dir', type=pathlib.Path, default=root/'build')
+parser.add_argument('--stage', type=pathlib.Path, default=root/'dist/uxzView')
+args=parser.parse_args()
+build=args.build_dir.resolve(); dest=args.stage.absolute(); binary=dest/'bin'
+sdk=root/'.deps/sdk/ucrt64'
+for name in ['uxzView.exe','uxzView-launcher.exe']:
+    if not (build/name).is_file():raise SystemExit(f'Build artifact is missing: {build/name}')
 custom_heif = build_heif()
 custom_avif = build_avif()
 custom_exiv2 = build_exiv2()
 # Deployment is generated output. Start clean so removed plugins cannot linger.
 clean_runtime(dest, root)
-shutil.copy2(root/'build/uxzView.exe',dest/'uxzView.exe')
+binary.mkdir()
+shutil.copy2(build/'uxzView-launcher.exe',dest/'uxzView.exe')
+shutil.copy2(build/'uxzView.exe',binary/'uxzView.exe')
+(binary/'uxzview-portable-layout').touch()
 for module in ['ixrawpreview.dll','ixextensions.dll','ixpdf.dll']:
-    if (root/'build'/module).exists():shutil.copy2(root/'build'/module,dest/module)
+    if (build/module).exists():shutil.copy2(build/module,binary/module)
 plugins=sdk/'share/qt6/plugins'
 # Explicit plugin selection keeps the distribution focused on image viewing.
 for kind in ['platforms','styles','imageformats','printsupport','iconengines','tls','networkinformation']:
     source=plugins/kind
     if source.exists():
         if kind == 'platforms':
-            (dest/kind).mkdir(exist_ok=True)
+            (binary/kind).mkdir(exist_ok=True)
             for name in ['qwindows.dll','qoffscreen.dll']:
-                shutil.copy2(source/name,dest/kind/name)
+                shutil.copy2(source/name,binary/kind/name)
         elif kind == 'networkinformation':
             # Native Windows reachability; the GLib/GIO backend is redundant.
-            (dest/kind).mkdir(exist_ok=True)
-            shutil.copy2(source/'qnetworklistmanager.dll',dest/kind/'qnetworklistmanager.dll')
-        else: shutil.copytree(source,dest/kind,dirs_exist_ok=True,ignore=shutil.ignore_patterns("qpdf*", "libqpdf*"))
-archive_plugin=root/'build/imageformats/ixarchive.dll'
-if archive_plugin.exists():shutil.copy2(archive_plugin,dest/'imageformats'/archive_plugin.name)
+            (binary/kind).mkdir(exist_ok=True)
+            shutil.copy2(source/'qnetworklistmanager.dll',binary/kind/'qnetworklistmanager.dll')
+        else: shutil.copytree(source,binary/kind,dirs_exist_ok=True,ignore=shutil.ignore_patterns("qpdf*", "libqpdf*"))
+archive_plugin=build/'imageformats/ixarchive.dll'
+if archive_plugin.exists():shutil.copy2(archive_plugin,binary/'imageformats'/archive_plugin.name)
 heif=sdk/'lib/libheif'
-if heif.exists():shutil.copytree(heif,dest/'libheif',dirs_exist_ok=True)
-(dest/'qt.conf').write_text('[Paths]\nPrefix=.\nPlugins=.\nTranslations=translations\n',encoding='utf-8')
+if heif.exists():shutil.copytree(heif,binary/'libheif',dirs_exist_ok=True)
+(binary/'qt.conf').write_text('[Paths]\nPrefix=.\nPlugins=.\nTranslations=translations\n',encoding='utf-8')
 translations=sdk/'share/qt6/translations'
 for name in ['qtbase_de.qm','qtbase_ko.qm','qtbase_ja.qm','qtbase_fr.qm']:
     if (translations/name).exists():
-        (dest/'translations').mkdir(exist_ok=True);shutil.copy2(translations/name,dest/'translations'/name)
+        (binary/'translations').mkdir(exist_ok=True);shutil.copy2(translations/name,binary/'translations'/name)
 def imports(file):
     data=file.read_bytes();pe=struct.unpack_from('<I',data,0x3c)[0]
     count=struct.unpack_from('<H',data,pe+6)[0];optlen=struct.unpack_from('<H',data,pe+20)[0];opt=pe+24
@@ -64,8 +74,14 @@ available['libexiv2-28.dll'] = custom_exiv2
 # OpenSSL is loaded dynamically by Qt's TLS plugin, not visible in PE imports.
 # Keep its libraries explicit when Exiv2 no longer pulls in Curl incidentally.
 for name in ['libssl-3-x64.dll','libcrypto-3-x64.dll']:
-    shutil.copy2(sdk/'bin'/name,dest/name)
-queue=[p for p in runtime_files(dest) if p.suffix.lower()=='.dll']+[dest/'uxzView.exe'];seen=set();copied=[];missing=[]
+    shutil.copy2(sdk/'bin'/name,binary/name)
+system32=pathlib.Path(os.environ['WINDIR'])/'System32'
+def system_library(name):
+    return name.lower().startswith(('api-ms-','ext-ms-')) or (system32/name).exists()
+launcher_imports=imports(build/'uxzView-launcher.exe')
+if any(not system_library(name) for name in launcher_imports):
+    raise SystemExit(f'Launcher needs non-system libraries: {launcher_imports}')
+queue=[p for p in runtime_files(binary) if p.suffix.lower()=='.dll']+[binary/'uxzView.exe'];seen=set();copied=[];missing=[]
 while queue:
     file=queue.pop();key=file.name.lower()
     if key in seen:continue
@@ -73,9 +89,9 @@ while queue:
     for name in imports(file):
         if name.lower() in seen:continue
         if name.lower() in available:
-            target=dest/name
+            target=binary/name
             shutil.copy2(available[name.lower()],target);queue.append(target);copied.append(name)
-        elif not name.lower().startswith(('api-ms-','ext-ms-')) and not (pathlib.Path(os.environ['WINDIR'])/'System32'/name).exists():missing.append((file.name,name))
+        elif not system_library(name):missing.append((file.name,name))
 shutil.copytree(sdk/'share/licenses',dest/'licenses',dirs_exist_ok=True)
 for source in documentation_files(root):
     target=dest/source.relative_to(root);target.parent.mkdir(parents=True,exist_ok=True)
@@ -92,6 +108,6 @@ print(f'Portable app: {dest}; {len(seen)} PE modules, all imports resolved.')
 for source in (root/'scripts/windows').glob('*'):
     if source.is_file():shutil.copy2(source,dest/source.name)
 inventory = bundle_tools(root, dest)
-native = install_notices(root, dest)
+native = install_notices(root, dest, build)
 print(f"Native dependency notices: {len(native['components'])} pinned components.")
 print(f"Bundled tools: {len(inventory['packages'])} packages, {sum(item['bytes'] for item in inventory['files'].values())/1e6:.2f} MB; existing installed tools preserved.")

@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+from runtime_files import runtime_bin
 
 
 def digest(path):
@@ -10,10 +11,10 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def install_notices(workspace, runtime):
+def install_notices(workspace, runtime, build=None):
     workspace, runtime = Path(workspace), Path(runtime)
     lock = workspace / 'scripts/native-sources-lock.json'
-    built = workspace / 'build/third-party-notices'
+    built = (Path(build) if build is not None else workspace / 'build') / 'third-party-notices'
     if (built / 'native-sources-lock.json').read_bytes() != lock.read_bytes():
         raise RuntimeError('Native source lock changed; reconfigure and rebuild before deployment')
     destination = runtime / 'licenses/native'
@@ -25,7 +26,7 @@ def install_notices(workspace, runtime):
             relative = f'licenses/native/{name}/{filename}'
             notices[relative] = digest(runtime / relative)
     manifest = {'schema': 1, 'source_lock_sha256': digest(lock),
-                'application_sha256': digest(runtime / 'uxzView.exe'),
+                'application_sha256': digest(runtime_bin(runtime) / 'uxzView.exe'),
                 'components': sources, 'notices': notices}
     (runtime / 'native-dependencies.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     validate_notices(workspace, runtime)
@@ -40,7 +41,7 @@ def validate_notices(workspace, runtime):
     expected = {f'licenses/native/{name}/{filename}' for name, entry in sources.items()
                 for filename in entry['license_files']}
     if (manifest['source_lock_sha256'] != digest(lock) or manifest['components'] != sources
-            or manifest['application_sha256'] != digest(runtime / 'uxzView.exe')
+            or manifest['application_sha256'] != digest(runtime_bin(runtime) / 'uxzView.exe')
             or set(manifest['notices']) != expected):
         raise RuntimeError('Native dependency inventory differs from the current build/lock')
     for relative, checksum in manifest['notices'].items():

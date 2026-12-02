@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "save_options.h"
 #include "codec_registry.h"
+#include "image_export_policy.h"
 #include "jpegli_encoder.h"
 #include "localization.h"
 #include "metadata.h"
@@ -304,5 +305,31 @@ TargetSizeResult optimizeForTargetSize(const ImageDocument &document, const Save
         }
     }
     return best > 0 ? finish(best, bestBytes) : finish(1, measure(1));
+}
+DocumentSaveResult saveDocument(const CodecRegistry &registry, const ImageDocument &document,
+                                const QString &path, const QString &expectedTarget,
+                                const SaveOptions &options, const QFuture<TargetSizeResult> &probe,
+                                bool adopt, const std::atomic_bool &cancel) {
+    const auto aborted = [] { return IX_TEXT("Abgebrochen."); };
+    if (cancel.load()) return {aborted(), {}};
+    auto encode = saveEncodeOptions(options);
+    const auto &format = options.format;
+    if (options.targetSizeEnabled && saveCapabilities(format).targetSize && options.autoQuality < 0) {
+        const auto optimized = probe.isValid() ? probe.result()
+            : optimizeForTargetSize(document, options, registry, {}, cancel);
+        if (!optimized.quality) return {optimized.error, {}};
+        encode.quality = *optimized.quality;
+    }
+    if (cancel.load()) return {aborted(), {}};
+    DocumentSaveResult result{registry.saveWithOptions(document, path, format, encode, true,
+                              expectedTarget, [&] { return cancel.load() ? aborted() : QString(); }), {}};
+    if (result.error.isEmpty() && adopt) {
+        result.source = observeImageFile(path);
+        const auto &metadata = document.metadata;
+        result.writtenMetadata = !exportNeedsStreaming(document.pixels) && metadata && metadata->data &&
+            metadataWritable(format) && ((encode.keepExif && metadata->hasExif) ||
+            (encode.keepIptc && metadata->hasIptc) || (encode.keepXmp && metadata->hasXmp));
+    }
+    return result;
 }
 } // namespace ix

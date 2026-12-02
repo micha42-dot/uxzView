@@ -12,9 +12,7 @@ import validate
 
 class ValidationRunnerTests(unittest.TestCase):
     def setUp(self):
-        output = Path(__file__).resolve().parent / 'output'
-        output.mkdir(exist_ok=True)
-        self.temporary = tempfile.TemporaryDirectory(prefix='run-validator-', dir=output)
+        self.temporary = tempfile.TemporaryDirectory(prefix='run-validator-')
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.build = self.root / 'build'

@@ -167,11 +167,14 @@ MainWindow::MainWindow(QWidget *p, QString cacheRoot)
         if (toolbar_)
             refreshState();
     });
-    connect(view_, &ImageView::selectionChanged, this, [this] {
-        if (!view_->selection().isEmpty())
-            lastSelection_ = view_->selection();
-        refreshState();
-        updateStatus();
+    connect(view_, &ImageView::selectionChanged, this, [this, hadSelection = false](QRect selection) mutable {
+        const bool selected = !selection.isEmpty();
+        if (selected) lastSelection_ = selection;
+        if (selected != hadSelection) {
+            hadSelection = selected;
+            refreshState();
+        }
+        updateSelectionStatus();
     });
     connect(view_, &ImageView::navigate, this, &MainWindow::navigate);
     connect(view_, &ImageView::commandRequested, this, &MainWindow::dispatch);
@@ -359,6 +362,7 @@ MainWindow::MainWindow(QWidget *p, QString cacheRoot)
     setWindowState(windowState() & ~Qt::WindowFullScreen);
     deferToolbarIcons_ = true;
     applySettings(true);
+    refreshToolbarIcons();
     refreshState();
     updateStatus();
     QTimer::singleShot(150, this, &MainWindow::warmSaveUi);
@@ -547,7 +551,14 @@ void MainWindow::populateMenu(QMenu *menu, const QJsonObject &object) {
             child->setObjectName(dynamic);
             bindUiText(child, "title", source);
             menu->addMenu(child);
-            connect(child, &QMenu::aboutToShow, this, [this, child, dynamic] { recentMenu(child, dynamic); });
+            connect(child, &QMenu::aboutToShow, this, [this, child, dynamic, previous = QStringList{}]() mutable {
+                menuSettings_.sync();
+                const auto paths = menuSettings_.value(QStringLiteral("files/") + dynamic).toStringList();
+                if (paths != previous) {
+                    recentMenu(child, paths);
+                    previous = paths;
+                }
+            });
             continue;
         }
         if (!submenu.isEmpty()) {
@@ -568,7 +579,23 @@ void MainWindow::populateMenu(QMenu *menu, const QJsonObject &object) {
             bindUiText(ratios, "title", source);
             ratios->setObjectName(QStringLiteral("cropAspectMenu"));
             action->setMenu(ratios);
-            connect(ratios, &QMenu::aboutToShow, this, [this, ratios] { populateCropMenu(ratios); });
+            connect(ratios, &QMenu::aboutToShow, this, [this, ratios, previous = QStringList{}]() mutable {
+                menuSettings_.sync();
+                const auto custom = menuSettings_.value(QStringLiteral("crop/customRatios")).toStringList();
+                if (ratios->isEmpty() || custom != previous) {
+                    populateCropMenu(ratios, custom);
+                    previous = custom;
+                }
+                const auto current = view_->selectionAspectRatio();
+                const bool enabled = !activity_.busy() && !document_.empty();
+                for (auto *action : ratios->actions()) {
+                    if (!action->isCheckable()) continue;
+                    const auto ratio = action->property("cropRatio").toSize();
+                    action->setChecked(current.isValid() &&
+                        qint64(ratio.width()) * current.height() == qint64(ratio.height()) * current.width());
+                    action->setEnabled(enabled);
+                }
+            });
         }
         {
             action->setObjectName(cmd);
@@ -602,7 +629,7 @@ void MainWindow::populateMenu(QMenu *menu, const QJsonObject &object) {
         menu->addAction(action);
     }
 }
-void MainWindow::populateCropMenu(QMenu *menu) {
+void MainWindow::populateCropMenu(QMenu *menu, const QStringList &customRatios) {
     menu->clear();
     auto choose = [this](QSize ratio) {
         if (activity_.busy() || document_.empty())
@@ -616,17 +643,12 @@ void MainWindow::populateCropMenu(QMenu *menu) {
     auto add = [this, menu, choose](const QString &label, QSize ratio) {
         auto *action = menu->addAction(label);
         action->setCheckable(true);
-        auto current = view_->selectionAspectRatio();
-        action->setChecked((!ratio.isValid() && !current.isValid()) ||
-                           (ratio.isValid() && current.isValid() &&
-                            qint64(ratio.width()) * current.height() == qint64(ratio.height()) * current.width()));
         action->setProperty("cropRatio", ratio);
-        action->setEnabled(!activity_.busy() && !document_.empty());
         connect(action, &QAction::triggered, this, [choose, ratio] { choose(ratio); });
     };
     auto ratios = standardCropRatios();
     QStringList custom;
-    if (parseCropRatios(QSettings().value(QStringLiteral("crop/customRatios")).toStringList().join(QLatin1Char('\n')), custom))
+    if (parseCropRatios(customRatios.join(QLatin1Char('\n')), custom))
         for (const auto &label : custom) {
             auto ratio = cropRatioSize(label);
             bool duplicate = false;
@@ -638,7 +660,8 @@ void MainWindow::populateCropMenu(QMenu *menu) {
     for (const auto &ratio : ratios)
         add(cropRatioLabel(ratio), ratio);
     menu->addSeparator();
-    auto *settings = menu->addAction(IX_TEXT("Eigene Seitenverhältnisse …"));
+    auto *settings = menu->addAction(QString());
+    bindUiText(settings, "text", QStringLiteral("Eigene Seitenverhältnisse …"));
     connect(settings, &QAction::triggered, this, [this] { dispatch(QStringLiteral("cropSettings")); });
 }
 void MainWindow::buildToolbar() {
@@ -774,9 +797,9 @@ void MainWindow::reconcileFilePath(const BatchFileChanges &changes) {
     updateStatus();
     refreshState();
 }
-void MainWindow::recentMenu(QMenu *menu, const QString &key) {
+void MainWindow::recentMenu(QMenu *menu, const QStringList &paths) {
     menu->clear();
-    for (const auto &path : QSettings().value(QStringLiteral("files/") + key).toStringList()) {
+    for (const auto &path : paths) {
         auto label = path;
         auto *a = menu->addAction(label.replace(QLatin1Char('&'), QStringLiteral("&&")));
         connect(a, &QAction::triggered, this, [this, path] { openPath(path); });
@@ -899,6 +922,7 @@ void MainWindow::buildExtraFeatures() {
         action->setObjectName(id);
         action->setData(id);
         actions_.insert(id, action);
+        addAction(action);
         connect(action, &QAction::triggered, this, [this, id] {
             if (activity_.busy() || document_.empty()) return;
             activity_.begin(DocumentActivity::Phase::Files);
@@ -1357,7 +1381,7 @@ void MainWindow::refreshState() {
     // toolbar icon into its disabled palette on each navigation/animation frame.
     if (activity_.workerActive() && (workMode_ == WorkMode::Load || workMode_ == WorkMode::Page))
         return;
-    for (auto *action : findChildren<QAction *>()) {
+    for (auto *action : actions()) {
         QString key = action->data().toString();
         if (key.isEmpty())
             continue;
@@ -1516,7 +1540,10 @@ void MainWindow::updateStatus() {
         document_.path.isEmpty()
             ? QString()
             : document_.sourceModified.toString(QStringLiteral("dd.MM.yyyy HH:mm")));
-    auto s = view_->selection();
+    updateSelectionStatus();
+}
+void MainWindow::updateSelectionStatus() {
+    const auto s = view_->selection();
     status_[5]->setText(
         s.isEmpty() ? (document_.pageCount > 1
                            ? IX_TEXT("Seite %1/%2").arg(document_.page + 1).arg(document_.pageCount)
@@ -1626,7 +1653,6 @@ void MainWindow::applySettings(bool applyFit) {
     toolbar_->setToolButtonStyle(s.value(QStringLiteral("toolbar/labels"), false).toBool()
                                      ? Qt::ToolButtonTextUnderIcon
                                      : Qt::ToolButtonIconOnly);
-    refreshToolbarIcons();
     if (auto *toggle = findChild<QAction *>(QStringLiteral("previewStripToggle")))
         toggle->setChecked(s.value(QStringLiteral("view/previewStrip"), false).toBool());
     if (auto *toggle = findChild<QAction *>(QStringLiteral("actionSearchToggle")))

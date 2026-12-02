@@ -279,45 +279,9 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
                                               .toInt())))));
     controls->addRow(IX_TEXT("Bildnavigation mit Pfeiltasten:"), arrowKeys_);
     auto *fullscreen = page(IX_TEXT("Vollbild"));
-    fullscreenFit_ = new QComboBox;
-    fullscreenFit_->setObjectName(QStringLiteral("fullscreen/fit"));
-    const QStringList fullscreenFitLabels{IX_TEXT("Originalgröße (100 %)"), IX_TEXT("Alle Bilder an Bildschirm anpassen"),
-        IX_TEXT("Nur große Bilder verkleinern"), IX_TEXT("An Bildschirmbreite anpassen"),
-        IX_TEXT("An Bildschirmhöhe anpassen"), IX_TEXT("Kurze Bildseite an Bildschirm anpassen")};
-    for (int i = 0; i < fullscreenFitLabels.size(); ++i) fullscreenFit_->addItem(fullscreenFitLabels[i], i);
-    fullscreenFit_->setCurrentIndex(int(ImageView::fullscreenFit()));
-    fullscreen->addRow(IX_TEXT("Bildanpassung:"), fullscreenFit_);
-    fullscreenScreen_ = new QComboBox;
-    fullscreenScreen_->setObjectName(QStringLiteral("fullscreen/screen"));
-    fullscreenScreen_->addItem(IX_TEXT("Aktueller Bildschirm"), QString());
-    int screenNumber = 0;
-    for (auto *screen : QGuiApplication::screens()) {
-        const auto size = screen->geometry().size();
-        fullscreenScreen_->addItem(QStringLiteral("%1: %2 (%3 × %4)").arg(++screenNumber)
-            .arg(screen->name()).arg(size.width()).arg(size.height()), screen->name());
-    }
-    fullscreenScreen_->setCurrentIndex(std::max(0, fullscreenScreen_->findData(
-        settings.value(QStringLiteral("fullscreen/screen"), QString()))));
-    fullscreen->addRow(IX_TEXT("Bildschirm:"), fullscreenScreen_);
-    check(fullscreen, QStringLiteral("fullscreen/hideCursor"), IX_TEXT("Mauszeiger ausblenden"), true);
-    fullscreenBackground_ =
-        settings.value(QStringLiteral("fullscreen/background"), QColor(Qt::black)).value<QColor>();
-    auto *fullColor = new QPushButton;
-    fullColor->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
-    fullColor->setObjectName(QStringLiteral("fullscreen/background"));
-    auto updateFullColor = [this, fullColor] {
-        fullColor->setText(IX_TEXT("Hintergrundfarbe: %1 …").arg(fullscreenBackground_.name().toUpper()));
-    };
-    updateFullColor();
-    fullscreen->addRow(fullColor);
-    fullscreenInfo_ = new FullscreenInfoEditor;
-    fullscreen->addRow(fullscreenInfo_);
-    connect(fullColor, &QPushButton::clicked, this, [this, updateFullColor] {
-        auto color = QColorDialog::getColor(fullscreenBackground_, this, IX_TEXT("Vollbild-Hintergrund"));
-        if (color.isValid()) {
-            fullscreenBackground_ = color;
-            updateFullColor();
-        }
+    fullscreen->parentWidget()->setObjectName(QStringLiteral("fullscreenSettingsPage"));
+    connect(pages_, &QStackedWidget::currentChanged, this, [this, fullscreen, index = pages_->count() - 1](int row) {
+        if (row == index && !fullscreenInfo_) buildFullscreenPage(fullscreen);
     });
     auto *slideshow = page(IX_TEXT("Diashow"));
     seconds_ = new QDoubleSpinBox;
@@ -385,8 +349,12 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
     });
     auto *crop = page(IX_TEXT("Freistellen"));
     crop->parentWidget()->setObjectName(QStringLiteral("cropSettingsPage"));
-    cropRatios_ = new CropRatioEditor(settings.value(QStringLiteral("crop/customRatios")).toStringList());
-    crop->addRow(IX_TEXT("Eigene Seitenverhältnisse:"), cropRatios_);
+    connect(pages_, &QStackedWidget::currentChanged, this, [this, crop, index = pages_->count() - 1](int row) {
+        if (row != index || cropRatios_) return;
+        cropRatios_ = new CropRatioEditor(QSettings().value(QStringLiteral("crop/customRatios")).toStringList());
+        crop->addRow(IX_TEXT("Eigene Seitenverhältnisse:"), cropRatios_);
+        configureControls(crop->parentWidget());
+    });
     auto *storage = page(IX_TEXT("Speichern"));
     storage->parentWidget()->setObjectName(QStringLiteral("saveSettingsPage"));
     savePreference_ = new QComboBox;
@@ -478,27 +446,8 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
     // to the layout minimum and the dialog grows by exactly that much.
     categories_->setMinimumHeight(categoryRowTotal + 8); // 8 px: stylesheet padding
     const int controlHeight = optionControlHeight(fontMetrics());
-    for (auto *combo : findChildren<QComboBox *>()) {
-        combo->setFocusPolicy(Qt::StrongFocus);
-        combo->setMinimumHeight(controlHeight);
-        combo->setMinimumWidth(160);
-        combo->setMaximumWidth(340);
-        combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        combo->setItemDelegate(new OptionItemDelegate(combo));
-        combo->installEventFilter(this);
-    }
-    for (auto *spin : findChildren<QAbstractSpinBox *>()) {
-        spin->setFocusPolicy(Qt::StrongFocus);
-        spin->setMinimumHeight(controlHeight);
-        spin->setMinimumWidth(96);
-        spin->setMaximumWidth(200);
-        spin->setAccelerated(true);
-        spin->installEventFilter(this);
-    }
+    configureControls(this);
     captureShortcut_->setMinimumHeight(controlHeight);
-    for (auto *edit : findChildren<QLineEdit *>())
-        edit->setMinimumHeight(edit->isReadOnly() ? controlHeight : controlHeight - 4);
-    for (auto *button : findChildren<QPushButton *>()) button->setMinimumHeight(controlHeight);
     // Sidebar width from the widest tracked label plus the list's own chrome
     // (stylesheet padding, item padding and scroll indication), so a long
     // localized category is never clipped. sizeHintForColumn() reported a
@@ -524,6 +473,79 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
     resize(QSize(std::max(760, minimum.width()), std::max(460, minimum.height()))
                .boundedTo(available - QSize(32, 48)));
 }
+void SettingsDialog::buildFullscreenPage(QFormLayout *fullscreen) {
+    QSettings settings;
+    fullscreenFit_ = new QComboBox;
+    fullscreenFit_->setObjectName(QStringLiteral("fullscreen/fit"));
+    const QStringList fullscreenFitLabels{IX_TEXT("Originalgröße (100 %)"), IX_TEXT("Alle Bilder an Bildschirm anpassen"),
+        IX_TEXT("Nur große Bilder verkleinern"), IX_TEXT("An Bildschirmbreite anpassen"),
+        IX_TEXT("An Bildschirmhöhe anpassen"), IX_TEXT("Kurze Bildseite an Bildschirm anpassen")};
+    for (int i = 0; i < fullscreenFitLabels.size(); ++i) fullscreenFit_->addItem(fullscreenFitLabels[i], i);
+    fullscreenFit_->setCurrentIndex(int(ImageView::fullscreenFit()));
+    fullscreen->addRow(IX_TEXT("Bildanpassung:"), fullscreenFit_);
+    fullscreenScreen_ = new QComboBox;
+    fullscreenScreen_->setObjectName(QStringLiteral("fullscreen/screen"));
+    fullscreenScreen_->addItem(IX_TEXT("Aktueller Bildschirm"), QString());
+    int screenNumber = 0;
+    for (auto *screen : QGuiApplication::screens()) {
+        const auto size = screen->geometry().size();
+        fullscreenScreen_->addItem(QStringLiteral("%1: %2 (%3 × %4)").arg(++screenNumber)
+            .arg(screen->name()).arg(size.width()).arg(size.height()), screen->name());
+    }
+    fullscreenScreen_->setCurrentIndex(std::max(0, fullscreenScreen_->findData(
+        settings.value(QStringLiteral("fullscreen/screen"), QString()))));
+    fullscreen->addRow(IX_TEXT("Bildschirm:"), fullscreenScreen_);
+    auto *hideCursor = new OptionCheckBox(IX_TEXT("Mauszeiger ausblenden"));
+    const auto key = QStringLiteral("fullscreen/hideCursor");
+    hideCursor->setAccessibleName(hideCursor->text());
+    hideCursor->setObjectName(key);
+    hideCursor->setChecked(settings.value(key, true).toBool());
+    checks_.insert(key, hideCursor);
+    fullscreen->addRow(hideCursor);
+    fullscreenBackground_ =
+        settings.value(QStringLiteral("fullscreen/background"), QColor(Qt::black)).value<QColor>();
+    auto *fullColor = new QPushButton;
+    fullColor->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    fullColor->setObjectName(QStringLiteral("fullscreen/background"));
+    auto updateFullColor = [this, fullColor] {
+        fullColor->setText(IX_TEXT("Hintergrundfarbe: %1 …").arg(fullscreenBackground_.name().toUpper()));
+    };
+    updateFullColor();
+    fullscreen->addRow(fullColor);
+    fullscreenInfo_ = new FullscreenInfoEditor;
+    fullscreen->addRow(fullscreenInfo_);
+    connect(fullColor, &QPushButton::clicked, this, [this, updateFullColor] {
+        auto color = QColorDialog::getColor(fullscreenBackground_, this, IX_TEXT("Vollbild-Hintergrund"));
+        if (color.isValid()) {
+            fullscreenBackground_ = color;
+            updateFullColor();
+        }
+    });
+    configureControls(fullscreen->parentWidget());
+}
+void SettingsDialog::configureControls(QWidget *root) {
+    const int controlHeight = optionControlHeight(fontMetrics());
+    for (auto *combo : root->findChildren<QComboBox *>()) {
+        combo->setFocusPolicy(Qt::StrongFocus);
+        combo->setMinimumHeight(controlHeight);
+        combo->setMinimumWidth(160);
+        combo->setMaximumWidth(340);
+        combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        combo->setItemDelegate(new OptionItemDelegate(combo));
+        combo->installEventFilter(this);
+    }
+    for (auto *spin : root->findChildren<QAbstractSpinBox *>()) {
+        spin->setFocusPolicy(Qt::StrongFocus);
+        spin->setMinimumHeight(controlHeight);
+        spin->setMinimumWidth(96);
+        spin->setMaximumWidth(200);
+        spin->setAccelerated(true);
+        spin->installEventFilter(this);
+    }
+    for (auto *edit : root->findChildren<QLineEdit *>())
+        edit->setMinimumHeight(edit->isReadOnly() ? controlHeight : controlHeight - 4);
+    for (auto *button : root->findChildren<QPushButton *>()) button->setMinimumHeight(controlHeight);
+}
 bool SettingsDialog::eventFilter(QObject *object, QEvent *event) {
     if (event->type() == QEvent::Wheel) {
         auto *field = qobject_cast<QWidget *>(object);
@@ -535,7 +557,11 @@ bool SettingsDialog::eventFilter(QObject *object, QEvent *event) {
     return QDialog::eventFilter(object, event);
 }
 void SettingsDialog::selectPage(const QString &objectName) {
-    if (auto *page = findChild<QWidget *>(objectName))
+    auto target = objectName;
+    if (objectName.startsWith(QStringLiteral("fullscreen/"))) target = QStringLiteral("fullscreenSettingsPage");
+    else if (objectName == QStringLiteral("crop/customRatios") || objectName == QStringLiteral("addCropRatio") ||
+             objectName == QStringLiteral("removeCropRatio")) target = QStringLiteral("cropSettingsPage");
+    if (auto *page = findChild<QWidget *>(target))
         for (int i = 0; i < pages_->count(); ++i)
             if (pages_->widget(i) == page || pages_->widget(i)->isAncestorOf(page)) {
                 categories_->setCurrentRow(i);
@@ -548,7 +574,6 @@ void SettingsDialog::accept() {
         selectPage(QStringLiteral("saveSettingsPage"));
         return;
     }
-    const auto cropRatios = cropRatios_->ratios();
     const auto shortcut = captureShortcut_->keySequence();
     if (!shortcut.isEmpty() && parentWidget()) {
         for (auto *action : parentWidget()->findChildren<QAction *>()) {
@@ -566,17 +591,18 @@ void SettingsDialog::accept() {
     }
     QSettings settings;
     QVariantMap values;
-    for (const auto &key : settings.allKeys())
-        values.insert(key, settings.value(key));
-    fullscreenInfo_->store(values);
-    values.insert(QStringLiteral("crop/customRatios"), cropRatios);
+    if (fullscreenInfo_) {
+        fullscreenInfo_->store(values);
+        values.insert(QStringLiteral("fullscreen/fit"), fullscreenFit_->currentData());
+        values.insert(QStringLiteral("fullscreen/screen"), fullscreenScreen_->currentData());
+        values.insert(QStringLiteral("fullscreen/background"), fullscreenBackground_);
+    }
+    if (cropRatios_) values.insert(QStringLiteral("crop/customRatios"), cropRatios_->ratios());
     for (auto it = checks_.begin(); it != checks_.end(); ++it)
         values.insert(it.key(), it.value()->isChecked());
     for (auto it = integers_.begin(); it != integers_.end(); ++it)
         values.insert(it.key(), it.value()->value());
     values.insert(QStringLiteral("view/fit"), fit_->currentData());
-    values.insert(QStringLiteral("fullscreen/fit"), fullscreenFit_->currentData());
-    values.insert(QStringLiteral("fullscreen/screen"), fullscreenScreen_->currentData());
     values.insert(QStringLiteral("navigation/sort"), sort_->currentIndex());
     values.insert(QStringLiteral("navigation/unreadableFiles"), unreadableFiles_->currentData());
     values.insert(QStringLiteral("navigation/afterDelete"), afterDelete_->currentData());
@@ -586,7 +612,6 @@ void SettingsDialog::accept() {
     values.insert(QStringLiteral("preview/background"), previewBackground_->currentData());
     values.insert(QStringLiteral("slideshow/seconds"), seconds_->value());
     values.insert(QStringLiteral("view/background"), background_);
-    values.insert(QStringLiteral("fullscreen/background"), fullscreenBackground_);
     values.insert(QStringLiteral("ui/language"), language_->currentData());
     values.insert(QStringLiteral("ui/theme"), theme_->currentData());
     values.insert(QStringLiteral("save/preferOriginal"), savePreference_->currentData());
@@ -600,6 +625,11 @@ void SettingsDialog::accept() {
         }
         QString error;
         if (portable_->isChecked()) {
+            // Only a new portable profile needs a snapshot of settings owned by
+            // other features. Regular saves must leave those keys alone.
+            QVariantMap profile = values;
+            for (const auto &key : settings.allKeys())
+                if (!profile.contains(key)) profile.insert(key, settings.value(key));
             const auto home = storageHome_, source = AppStorage::dataRoot();
             std::atomic_bool cancel = false;
             QProgressDialog progress(IX_TEXT("Portables Profil wird kopiert …"), IX_TEXT("Abbrechen"), 0, 0, this);
@@ -608,8 +638,8 @@ void SettingsDialog::accept() {
             connect(&progress, &QProgressDialog::canceled, this, [&cancel] { cancel.store(true); });
             QFutureWatcher<QString> watcher;
             connect(&watcher, &QFutureWatcherBase::finished, &progress, &QDialog::accept);
-            watcher.setFuture(QtConcurrent::run([home, source, values, &cancel] {
-                return AppStorage::preparePortable(home, values, source, cancel);
+            watcher.setFuture(QtConcurrent::run([home, source, profile, &cancel] {
+                return AppStorage::preparePortable(home, profile, source, cancel);
             }));
             waitForGuiWorker(watcher, progress, true);
             error = watcher.result();
@@ -620,8 +650,9 @@ void SettingsDialog::accept() {
             return;
         }
     }
-    for (auto it = values.begin(); it != values.end(); ++it)
-        settings.setValue(it.key(), it.value());
+    for (auto it = values.cbegin(); it != values.cend(); ++it)
+        if (settings.value(it.key()) != it.value())
+            settings.setValue(it.key(), it.value());
     settings.sync();
     if (settings.status() != QSettings::NoError) {
         QMessageBox::warning(this, IX_TEXT("Speichern"), IX_TEXT("Einstellungen konnten nicht gespeichert werden."));

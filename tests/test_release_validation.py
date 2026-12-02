@@ -3,6 +3,7 @@ from html.parser import HTMLParser
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import tarfile
@@ -15,7 +16,7 @@ import package as release_package
 import package_native
 import dependency_sources
 from runtime_files import clean_runtime, runtime_files, private_part
-from source_archive import source_files, documentation_files, ROOT_FILES, staged_packages
+from source_archive import source_files, documentation_files, PUBLIC_FILES, SOURCE_MANIFEST, staged_packages
 from bundle_tools import IDS, prepare as prepare_tools, release_tools
 from build_tool_packs import pack
 from package_native import archive_stage
@@ -204,33 +205,74 @@ class ReleaseRuntimeTests(unittest.TestCase):
             self.assertTrue(any(name.endswith('uxzView.exe') for name in archive.namelist()))
             self.assertFalse(any(private_part(part) for name in archive.namelist() for part in Path(name).parts))
 
+    def test_windows_package_validates_launcher_and_viewer_separately(self):
+        binary = self.runtime / 'bin'
+        binary.mkdir()
+        (binary / 'uxzview-portable-layout').touch()
+        for name in ('uxzView.exe', 'ixextensions.dll', 'ixrawpreview.dll', 'ixpdf.dll'):
+            (self.runtime / name).rename(binary / name)
+        (self.root / 'build/uxzView-launcher.exe').write_bytes(b'launcher')
+        (self.runtime / 'uxzView.exe').write_bytes(b'launcher')
+        install_notices(self.root, self.runtime)
+        release_package.validate_release(self.runtime)
+        (self.runtime / 'stale.dll').touch()
+        with self.assertRaisesRegex(RuntimeError, 'root contains DLLs'):
+            release_package.validate_release(self.runtime)
+        (self.runtime / 'stale.dll').unlink()
+        (self.runtime / 'uxzView.exe').write_bytes(b'old launcher')
+        with self.assertRaisesRegex(RuntimeError, 'uxzView-launcher.exe'):
+            release_package.validate_release(self.runtime)
+
     def test_source_selection_excludes_portable_data(self):
-        for name in ROOT_FILES:
-            (self.root / name).touch(exist_ok=True)
+        for name in PUBLIC_FILES:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch(exist_ok=True)
         public = self.root / 'src/example.cpp'
         private = self.root / 'src/IxView-data/settings/private.ini'
         private.parent.mkdir(parents=True)
         public.write_text('// public')
         private.write_text('personal data')
-        selected = set(source_files(self.root))
-        self.assertIn(public, selected)
-        self.assertNotIn(private, selected)
         guide = self.root / 'docs/NEW_GUIDE.md'
         notes = self.root / 'docs/WORK_IN_PROGRESS.md'
         guide.parent.mkdir()
         guide.write_text('public new guide')
         notes.write_text('private notes')
-        documentation = set(documentation_files(self.root))
-        self.assertIn(guide, documentation)
-        self.assertNotIn(notes, documentation)
-        self.assertNotIn(public, documentation)
+        manifest_paths = [*PUBLIC_FILES, *(path.relative_to(self.root).as_posix()
+                          for path in (public, private, guide, notes))]
         for relative in ('src/PORTABLE.MODE/settings.ini', 'src/ixview-DATA/local.ini',
                          'scripts/__pycache__/cached.pyc', 'tests/output/private.png',
                          'docs/REQUIREMENTS.de.txt'):
             private_path = self.root / relative
             private_path.parent.mkdir(parents=True, exist_ok=True)
             private_path.write_text('local data')
-            self.assertNotIn(private_path, set(source_files(self.root)))
+            manifest_paths.append(relative)
+        (self.root / SOURCE_MANIFEST).write_text(json.dumps(manifest_paths), encoding='utf-8')
+        draft = guide.with_name('draft.md')
+        draft.write_text('local draft')
+        self.assertEqual(set(source_files(self.root)), {*(self.root / name for name in PUBLIC_FILES), public, guide})
+        self.assertEqual(set(documentation_files(self.root)) & {public, guide, notes, draft}, {guide})
+
+    def test_git_selection_uses_committed_file_list(self):
+        def git(*args):
+            subprocess.run(['git', *args], cwd=self.root, check=True, capture_output=True)
+        git('init', '-q')
+        for name in PUBLIC_FILES:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch(exist_ok=True)
+        docs = self.root / 'docs'
+        docs.mkdir()
+        guide = docs / 'guide.md'
+        guide.write_text('public guide')
+        git('add', '--', *(name for name in PUBLIC_FILES if '/' not in name), 'docs/guide.md')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
+            'commit', '-qm', 'Public sources')
+        (docs / 'draft.md').write_text('local draft')
+        (docs / 'staged.md').write_text('uncommitted draft')
+        git('add', 'docs/staged.md')
+        self.assertEqual(set(source_files(self.root)), {*(self.root / name for name in PUBLIC_FILES), guide})
+        self.assertEqual([path for path in documentation_files(self.root) if path.parent == docs], [guide])
 
     def test_zip_write_failure_preserves_previous_downloads(self):
         dist = self.runtime.parent

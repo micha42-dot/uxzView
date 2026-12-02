@@ -87,4 +87,8 @@ QString imageFileKey(const QString &path) {
 #endif
     return fallback + QString::number(f.birthTime().toMSecsSinceEpoch()) + QLatin1Char('|') + revision;
 }
+ImageFileState observeImageFile(const QString &path) {
+    const QFileInfo file(path);
+    return {imageFileKey(path), file.lastModified(), file.size()};
+}
 } // namespace ix

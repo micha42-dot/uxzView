@@ -122,6 +122,8 @@ Die Einstellungsseiten enthalten die Bedienelemente ohne begleitende Anleitungsa
 
 ## Stapelverarbeitung
 
+In der klassischen Stapelkonvertierung ist PNG vorausgewählt, sofern der Encoder verfügbar ist. Maximale Breite und Höhe lassen sich einzeln begrenzen. `0` lässt die jeweilige Achse frei. Kleine Bilder behalten ihre Größe. Die Zieldateigröße ist bei JPEG, WebP und AVIF/HEIF verfügbar, wenn der jeweilige Encoder installiert ist.
+
 Der Dialog hat die Reiter **Verarbeitung** und **Ergebnis**, ohne äußere Scrollleiste.
 Dateilisten und Ergebnisse können bei vielen Einträgen weiterhin selbst scrollen.
 Die Kette beginnt leer. Schritte hinzufügen oder ein Profil laden; genau ein
