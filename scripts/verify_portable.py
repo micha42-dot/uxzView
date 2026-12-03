@@ -2,6 +2,10 @@
 from pathlib import Path
 from runtime_files import runtime_bin
 import argparse,os,shutil,subprocess,re,json,tempfile,time
+import sys
+
+# Redirected Windows output may use CP1252 even when Qt reports contain Unicode.
+sys.stdout.reconfigure(errors='backslashreplace')
 root=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--build-dir', type=Path, default=root/'build')
