@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "codec_registry.h"
+#include <QFile>
+#include <QImageReader>
 #include <functional>
 #include <atomic>
 #include <optional>
@@ -16,6 +18,18 @@ struct PreparedImage {
     ImageDocument document;
     QImage display;
     QString error;
+};
+// One playback cursor per window, advanced by one worker at a time.
+class GifPlayback {
+  public:
+    std::optional<PreparedImage> readFrame(const ImageDocument &current, const ImageLoadRequest &request,
+                                           const std::atomic_bool &cancel);
+  private:
+    QFile file_;
+    std::unique_ptr<QImageReader> reader_;
+    QString revision_;
+    qint64 offset_ = 0;
+    int nextPage_ = 0;
 };
 // Presentation pixels never replace the document's original precision/profile.
 // Throws on failed display conversion; the owning worker translates exceptions.

@@ -3,6 +3,7 @@
 #include "image_storage.h"
 #include "localization.h"
 #include "preview_service.h"
+#include "plugin_store.h"
 #include "processing.h"
 #include "apng_codec.h"
 #include <QColorSpace>
@@ -10,6 +11,7 @@
 #include <QDebug>
 #include <QFileInfo>
 #include <QImageReader>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QThreadPool>
 #include <algorithm>
@@ -86,6 +88,54 @@ QImage displayImage(const QImage &image, bool manageColor, bool sharpen) {
     if (out.isNull())
         throw std::runtime_error(IX_TEXT("Bildanzeige konnte nicht berechnet werden.").toStdString());
     return out;
+}
+std::optional<PreparedImage> GifPlayback::readFrame(const ImageDocument &current, const ImageLoadRequest &request,
+                                                    const std::atomic_bool &cancel) {
+    if (cancel.load() || request.page < 0 || request.page >= current.pageCount ||
+        current.format != "gif" || current.modified || current.sourceRevision.isEmpty() ||
+        imageFileKey(request.path) != current.sourceRevision ||
+        !PluginStore::formatEnabled("gif") || !PluginStore::formatEnabled(QFileInfo(request.path).suffix().toLower().toLatin1()))
+        return {};
+    if (!reader_ || revision_ != current.sourceRevision || request.page < nextPage_) {
+        reader_.reset();
+        file_.setFileName(request.path);
+        offset_ = 0;
+        nextPage_ = 0;
+        revision_ = current.sourceRevision;
+    }
+    // Release the OS file handle between frames so a paused or playing GIF can
+    // still be replaced. The handler retains its composition canvas and input buffer.
+    if (!file_.open(QIODevice::ReadOnly)) return {};
+    const auto close = qScopeGuard([&] { file_.close(); });
+    if (!file_.seek(offset_)) return {};
+    if (!reader_) {
+        reader_ = std::make_unique<QImageReader>(&file_, "gif");
+        reader_->setAutoTransform(true);
+    }
+    QImage pixels;
+    while (nextPage_ <= request.page) {
+        if (cancel.load() || !safeSize(reader_->size())) {
+            reader_.reset();
+            return {};
+        }
+        pixels = reader_->read();
+        if (pixels.isNull() || !safeSize(pixels.size(), std::max(8, pixels.depth() / 8))) {
+            reader_.reset();
+            return {};
+        }
+        ++nextPage_;
+    }
+    const int delay = std::max(20, reader_->nextImageDelay());
+    offset_ = file_.pos();
+    if (cancel.load() || imageFileKey(request.path) != current.sourceRevision) return {};
+    auto frame = current;
+    frame.page = request.page;
+    frame.pixels = std::move(pixels);
+    frame.delayMs = delay;
+    frame.text.clear();
+    for (const auto &key : frame.pixels.textKeys()) frame.text.insert(key, frame.pixels.text(key));
+    auto display = displayImage(frame.pixels, request.manageColor, request.sharpenDisplay);
+    return PreparedImage{std::move(frame), std::move(display), {}};
 }
 PreparedImage loadImage(const CodecRegistry &registry, const ImageLoadRequest &request,
                         const std::function<void(QImage)> &preview) {

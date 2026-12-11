@@ -3809,6 +3809,40 @@ class IxTests : public QObject {
         QCOMPARE(second.document.pixels.pixelColor(0, 0).red(), 255);
         QVERIFY(!registry.read(file.fileName(), 2).ok());
     }
+    void gifPlaybackPreservesFramesAndClosesDuringDecode() {
+        const auto path = dir(QStringLiteral("playback.gif"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(gif()), gif().size());
+        file.close();
+        ix::CodecRegistry registry;
+        auto current = ix::loadImage(registry, {path}).document;
+        ix::GifPlayback playback;
+        std::atomic_bool cancel{false};
+        for (int page : {1, 0, 1}) {
+            const auto frame = playback.readFrame(current, {path, page}, cancel);
+            QVERIFY(frame.has_value());
+            const auto reference = registry.read(path, page);
+            QCOMPARE(frame->document.pixels, reference.document.pixels);
+            QCOMPARE(frame->document.delayMs, reference.document.delayMs);
+            QCOMPARE(frame->document.loopCount, reference.document.loopCount);
+            current = frame->document;
+        }
+        ix::MainWindow window;
+        window.show();
+        window.openPath(path);
+        QTRY_VERIFY(window.document().animated && !window.isBusy());
+        auto *timer = window.findChild<QTimer *>(QStringLiteral("animationTimer"));
+        QVERIFY(timer && timer->isActive());
+        timer->stop();
+        QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+        QVERIFY(window.isBusy());
+        QVERIFY(window.close());
+        QTRY_VERIFY(!window.isBusy());
+        QVERIFY(!timer->isActive());
+        QVERIFY(QFile::remove(path));
+        QVERIFY(!playback.readFrame(current, {path, 0}, cancel));
+    }
 #ifdef IX_TEST_ARCHIVE
     void imageArchivePagesAndPreview_data() {
         QTest::addColumn<QString>("extension");

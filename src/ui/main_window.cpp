@@ -296,7 +296,7 @@ MainWindow::MainWindow(QWidget *p, QString cacheRoot)
                 return;
             }
         }
-        openPath(document_.path, next, false);
+        openRequested({document_.path, next, false, {}, true});
     });
     connect(&hotfolder_, &QFileSystemWatcher::directoryChanged, this, [this] { directoryDebounce_.start(); });
     directoryDebounce_.setSingleShot(true);
@@ -961,7 +961,7 @@ void MainWindow::beginWork(std::function<WorkResult()> fn, WorkMode mode) {
     activity_.begin(mode == WorkMode::Load || mode == WorkMode::Page ? DocumentActivity::Phase::Loading
                                                                      : DocumentActivity::Phase::Editing);
     workMode_ = mode;
-    setCursor(Qt::WaitCursor);
+    if (!activeOpen_ || !activeOpen_->animationFrame) setCursor(Qt::WaitCursor);
     refreshState();
     worker_.setFuture(QtConcurrent::run([fn = std::move(fn)] {
         try {
@@ -1010,11 +1010,17 @@ void MainWindow::openRequested(DeferredOpen request) {
         animationPlaying_ = true;
         animationEnded_ = false;
     }
-    const QSettings settings;
     bool manage = colorManage_, sharp = displaySharpen_;
     auto registry = registry_;
-    bool rawPreview = settings.value(QStringLiteral("performance/rawPreview"), true).toBool();
+    bool rawPreview = !request.animationFrame && QSettings().value(QStringLiteral("performance/rawPreview"), true).toBool();
     bool same = path == document_.path;
+    if (request.animationFrame && same && document_.format == "gif" && !document_.modified) {
+        if (!gifPlayback_) gifPlayback_ = std::make_shared<GifPlayback>();
+    } else {
+        gifPlayback_.reset();
+    }
+    const auto playback = gifPlayback_;
+    const auto currentFrame = playback ? document_ : ImageDocument{};
     const int generation = ++loadGeneration_;
     QPointer<MainWindow> self(this);
     activeOpen_ = std::move(request);
@@ -1022,6 +1028,10 @@ void MainWindow::openRequested(DeferredOpen request) {
     beginWork(
         [=] {
             const ImageLoadRequest request{path, pageIndex, manage, sharp, rawPreview};
+            if (playback) {
+                if (auto frame = playback->readFrame(currentFrame, request, *cancel))
+                    return WorkResult{std::move(frame->document), std::move(frame->display), {}};
+            }
             auto result = loadImage(registry, request, [self, generation, cancel](QImage preview) {
                 if (!self) return;
                 QMetaObject::invokeMethod(self, [self, preview = std::move(preview), generation, cancel] {
@@ -1103,6 +1113,8 @@ void MainWindow::installDocument(ImageDocument d, QImage display, bool clearHist
         history_.clear();
         lastSelection_ = {};
     }
+    const bool sameAnimation = !clearHistory && workMode_ == WorkMode::Page && document_.animated &&
+                               document_.path == d.path && document_.sourceRevision == d.sourceRevision;
     document_ = std::move(d);
     view_->setUnavailable(document_.empty() && !document_.path.isEmpty());
     double z = view_->zoom();
@@ -1123,7 +1135,7 @@ void MainWindow::installDocument(ImageDocument d, QImage display, bool clearHist
         view_->verticalScrollBar()->setValue(sy);
     }
     stage("view");
-    if (!document_.path.isEmpty()) {
+    if (!sameAnimation && !document_.path.isEmpty()) {
         // One settings instance coalesces portable INI writes. Reopening the
         // current file need not rewrite an unchanged history/directory at all.
         QSettings settings;
@@ -1133,7 +1145,7 @@ void MainWindow::installDocument(ImageDocument d, QImage display, bool clearHist
             settings.setValue(QStringLiteral("files/directory"), directory);
     }
     stage("recent");
-    refreshFiles();
+    if (!sameAnimation) refreshFiles();
     stage("directory");
     refreshState();
     stage("commands");
@@ -1726,6 +1738,7 @@ void MainWindow::displayCurrent() {
     beginWork([=] { return WorkResult{d, displayImage(d.pixels, manage, sharp), {}}; }, WorkMode::Display);
 }
 void MainWindow::stopAnimation() {
+    gifPlayback_.reset();
     animationTimer_.stop();
     animationPlaying_ = false;
     animationEnded_ = false;
@@ -1860,7 +1873,8 @@ void MainWindow::dispatch(const QString &cmd) {
             navigate(cmd == QStringLiteral("next") ? 1 : -1);
         return;
     }
-    if (activity_.busy()) {
+    const bool closingFrame = cmd == QStringLiteral("exit") && !isFullScreen() && activeOpen_ && activeOpen_->animationFrame;
+    if (activity_.busy() && !closingFrame) {
         showBusyHint(true);
         return;
     }
@@ -2546,6 +2560,7 @@ void MainWindow::dispatch(const QString &cmd) {
     }
     if (cmd == QStringLiteral("animation")) {
         if (animationPlaying_) {
+            gifPlayback_.reset();
             animationTimer_.stop();
             animationPlaying_ = false;
             return;
@@ -2684,7 +2699,9 @@ void MainWindow::dispatch(const QString &cmd) {
     showError(IX_TEXT("Unbekannte Aktion: ") + cmd);
 }
 void MainWindow::closeEvent(QCloseEvent *e) {
-    if (activity_.busy()) {
+    const bool closingFrame = activity_.workerActive() && activeOpen_ && activeOpen_->animationFrame &&
+                              !document_.modified && loadCancelled_;
+    if (activity_.busy() && !closingFrame) {
         e->ignore();
         return;
     }
@@ -2699,6 +2716,7 @@ void MainWindow::closeEvent(QCloseEvent *e) {
     // Explicit commands and accepted settings persist fit immediately. An older
     // window must not overwrite a newer preference when it happens to close last.
     slideshow_.stop();
+    if (closingFrame) loadCancelled_->store(true);
     stopAnimation();
     deferredOpenTimer_.stop();
     deferredOpen_.reset();

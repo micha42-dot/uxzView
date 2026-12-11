@@ -1446,6 +1446,32 @@ QJsonObject profileRawPreviews() {
     return {{QStringLiteral("samples"), rows}, {QStringLiteral("note"),
         QStringLiteral("Seven alternating calls, warm filesystem, empty thumbnail cache. Measures embedded previews only, including RAW parsing; optional baseline uses the previously built module. Not full RAW development.")}};
 }
+QJsonObject profileGifPlayback(const QString &path) {
+    ix::CodecRegistry registry;
+    ix::ImageLoadCache::configure(0, 0, true);
+    auto current = ix::loadImage(registry, {path}).document;
+    if (!current.animated || current.format != "gif")
+        return {{QStringLiteral("error"), QStringLiteral("Expected an animated GIF")}};
+    ix::GifPlayback playback;
+    std::atomic_bool cancel{false};
+    qint64 reopenNs = 0, playbackNs = 0;
+    for (int page = 1; page < current.pageCount; ++page) {
+        const ix::ImageLoadRequest request{path, page};
+        QElapsedTimer timer;
+        timer.start();
+        const auto reference = ix::loadImage(registry, request);
+        reopenNs += timer.nsecsElapsed();
+        timer.restart();
+        auto next = playback.readFrame(current, request, cancel);
+        playbackNs += timer.nsecsElapsed();
+        if (!next || !reference.error.isEmpty() || next->display != reference.display ||
+            next->document.delayMs != reference.document.delayMs)
+            return {{QStringLiteral("error"), QStringLiteral("Frame %1 differs").arg(page)}};
+        current = std::move(next->document);
+    }
+    return {{QStringLiteral("file_bytes"), current.fileBytes}, {QStringLiteral("frames"), current.pageCount},
+            {QStringLiteral("reopen_ms"), reopenNs / 1e6}, {QStringLiteral("sequential_ms"), playbackNs / 1e6}};
+}
 QJsonObject profileAnimations(const QString &root, const ix::CodecRegistry &registry) {
     QJsonArray rows;
     for (int budget : {0, 16, 192}) {
@@ -1708,6 +1734,13 @@ int main(int argc, char **argv) {
     QCoreApplication::setApplicationName(QStringLiteral("Isolated"));
     ix::configureDesktopAppearance();
     QApplication::setStyle(QStyleFactory::create(QStringLiteral("windows")));
+    if (app.arguments().contains(QStringLiteral("--profile-gif"))) {
+        const auto report = profileGifPlayback(app.arguments().value(app.arguments().indexOf(QStringLiteral("--profile-gif")) + 1));
+        QFile output(app.arguments().value(1));
+        if (!output.open(QIODevice::WriteOnly)) return 4;
+        output.write(QJsonDocument(report).toJson());
+        return report.contains(QStringLiteral("error")) ? 5 : 0;
+    }
     if (app.arguments().contains(QStringLiteral("--profile-menus-settings"))) {
         const auto report = profileMenusAndSettings();
         QFile output(app.arguments().value(1));

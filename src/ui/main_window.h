@@ -31,6 +31,7 @@ class QMenu;
 class QFileDialog;
 namespace ix {
 class PreviewStrip;
+class GifPlayback;
 class ActionSearch;
 class DirectoryIndexService;
 class SaveOptionsDialog;
@@ -146,11 +147,13 @@ class MainWindow : public QMainWindow {
     int scrollBeforeToggleX_ = 0, scrollBeforeToggleY_ = 0;
     SlideshowController slideshow_;
     QTimer animationTimer_, deferredOpenTimer_;
+    std::shared_ptr<GifPlayback> gifPlayback_;
     struct DeferredOpen {
         QString path;
         int page;
         bool checkChanges;
         std::optional<FolderTraversal> navigation = std::nullopt;
+        bool animationFrame = false;
     };
     std::optional<DeferredOpen> deferredOpen_;
     std::optional<DeferredOpen> activeOpen_;

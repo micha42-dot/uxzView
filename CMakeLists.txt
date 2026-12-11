@@ -56,6 +56,8 @@ if(WIN32)
         AUTOMOC OFF AUTOUIC OFF AUTORCC OFF MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     if(MINGW)
         target_link_options(IxViewLauncher PRIVATE -municode -static)
+        # Omit local COFF symbols from the shipped viewer to stay within the portable size budget.
+        target_link_options(IxView PRIVATE "$<$<CONFIG:Release>:LINKER:--discard-all>")
     endif()
     add_dependencies(IxView IxViewLauncher)
     configure_file(resources/windows/app.rc.in uxzView.rc @ONLY)
