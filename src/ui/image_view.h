@@ -11,6 +11,7 @@ class ImageView : public QAbstractScrollArea {
     explicit ImageView(QWidget *parent = nullptr);
     static Fit fullscreenFit();
     void setImage(QImage image);
+    void setAnimationFrame(QImage image);
     void setUnavailable(bool value);
     const QImage &image() const {
         return image_;

@@ -29,6 +29,15 @@ ImageView::ImageView(QWidget *p) : QAbstractScrollArea(p) {
     connect(horizontalScrollBar(), &QScrollBar::valueChanged, viewport(), qOverload<>(&QWidget::update));
     connect(verticalScrollBar(), &QScrollBar::valueChanged, viewport(), qOverload<>(&QWidget::update));
 }
+void ImageView::setAnimationFrame(QImage image) {
+    if (image.size() != image_.size()) {
+        setImage(std::move(image));
+        return;
+    }
+    image_ = std::move(image);
+    displaySourceKey_ = 0;
+    viewport()->update();
+}
 void ImageView::setImage(QImage image) {
     displaySourceKey_ = 0;
     image_ = std::move(image);

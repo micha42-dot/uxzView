@@ -1469,6 +1469,42 @@ class IxTests : public QObject {
         QVERIFY(!window.findChild<QAction *>(QStringLiteral("undo"))->isEnabled());
         QVERIFY(!window.findChild<QAction *>(QStringLiteral("previousPage"))->isVisible());
     }
+    void settingsSearchAndPerformanceProfiles() {
+        const auto key = QStringLiteral("performance/imageCacheMiB");
+        const auto previous = QSettings().value(key);
+        ix::SettingsDialog dialog;
+        dialog.show();
+        auto *search = dialog.findChild<QLineEdit *>(QStringLiteral("settingsSearch"));
+        auto *matches = dialog.findChild<QListWidget *>(QStringLiteral("settingsMatches"));
+        auto *pages = dialog.findChild<QStackedWidget *>(QStringLiteral("settingsPages"));
+        QVERIFY(search && matches && pages);
+        QVERIFY(!dialog.findChild<QProgressBar *>(QStringLiteral("cacheUsage")));
+        search->setText(QStringLiteral("not-a-real-setting"));
+        QTest::keyClick(search, Qt::Key_Return);
+        QVERIFY(dialog.isVisible());
+        QTest::keyClick(search, Qt::Key_Escape);
+        QVERIFY(search->text().isEmpty() && pages->isVisible());
+        search->setText(QStringLiteral("fullscreen/hideCursor"));
+        QCOMPARE(matches->count(), 1);
+        QTest::keyClick(search, Qt::Key_Return);
+        QCOMPARE(pages->currentWidget()->objectName(), QStringLiteral("section/fullscreen"));
+        auto *imageCache = dialog.findChild<QSpinBox *>(key);
+        QVERIFY(imageCache);
+        search->setText(key);
+        QCOMPARE(matches->count(), 1);
+        QTest::keyClick(search, Qt::Key_Return);
+        QVERIFY(imageCache->isVisible());
+        auto *profile = dialog.findChild<QComboBox *>(QStringLiteral("performanceProfile"));
+        auto *summary = dialog.findChild<QLabel *>(QStringLiteral("cacheSummary"));
+        QVERIFY(profile && summary && !summary->text().isEmpty());
+        profile->activated(0);
+        QCOMPARE(imageCache->value(), 64);
+        QCOMPARE(dialog.findChild<QSpinBox *>(QStringLiteral("batch/parallelism"))->value(), 1);
+        imageCache->setValue(65);
+        QCOMPARE(profile->currentIndex(), -1);
+        dialog.reject();
+        QCOMPARE(QSettings().value(key), previous);
+    }
     void settingsCategoriesRemainVisible() {
         ix::SettingsDialog dialog;
         QVERIFY(!dialog.findChild<QComboBox *>(QStringLiteral("fullscreen/fit")));
@@ -3813,7 +3849,9 @@ class IxTests : public QObject {
         const auto path = dir(QStringLiteral("playback.gif"));
         QFile file(path);
         QVERIFY(file.open(QIODevice::WriteOnly));
-        QCOMPARE(file.write(gif()), gif().size());
+        auto data = gif();
+        data.replace(QByteArray::fromHex("21f904000a00"), QByteArray::fromHex("21f90400f401"));
+        QCOMPARE(file.write(data), data.size());
         file.close();
         ix::CodecRegistry registry;
         auto current = ix::loadImage(registry, {path}).document;
@@ -3834,14 +3872,70 @@ class IxTests : public QObject {
         QTRY_VERIFY(window.document().animated && !window.isBusy());
         auto *timer = window.findChild<QTimer *>(QStringLiteral("animationTimer"));
         QVERIFY(timer && timer->isActive());
+        QCOMPARE(timer->timerType(), Qt::PreciseTimer);
+        window.showMinimized();
+        QTRY_VERIFY(!timer->isActive());
+        window.showNormal();
+        QTRY_VERIFY(timer->isActive());
+        auto *view = window.findChild<ix::ImageView *>();
+        QVERIFY(view);
+        view->setZoom(3.0);
+        const auto zoom = view->zoom();
+        view->setSelection(QRect(0, 0, 1, 1));
         timer->stop();
         QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
-        QVERIFY(window.isBusy());
-        QVERIFY(window.close());
-        QTRY_VERIFY(!window.isBusy());
+        QVERIFY(!window.isBusy());
+        QTRY_COMPARE(window.document().page, 1);
+        QCOMPARE(view->zoom(), zoom);
+        QCOMPARE(view->selection(), QRect(0, 0, 1, 1));
+        window.dispatch(QStringLiteral("animation"));
         QVERIFY(!timer->isActive());
-        QVERIFY(QFile::remove(path));
+        QTest::qWait(150);
+        QCOMPARE(window.document().page, 1);
+        window.dispatch(QStringLiteral("animation"));
+        QVERIFY(timer->isActive());
+        timer->stop();
+        QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+        QTRY_COMPARE(window.document().page, 0);
+        QVERIFY(!window.isBusy());
+        QVERIFY(window.close());
+        QVERIFY(!timer->isActive());
+        QTRY_VERIFY(QFile::remove(path) || !QFile::exists(path));
         QVERIFY(!playback.readFrame(current, {path, 0}, cancel));
+    }
+    void gifFinitePlaybackAndNavigation() {
+        QTemporaryDir files;
+        const auto path = files.filePath(QStringLiteral("finite.gif"));
+        auto data = gif();
+        data.replace(QByteArray::fromHex("21ff0b4e45545343415045322e300301000000"), QByteArray());
+        data.replace(QByteArray::fromHex("21f904000a00"), QByteArray::fromHex("21f90400f401"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(data), data.size());
+        file.close();
+        ix::MainWindow window;
+        window.show();
+        window.openPath(path);
+        QTRY_VERIFY(window.document().animated && !window.isBusy());
+        QCOMPARE(window.document().loopCount, 0);
+        auto *timer = window.findChild<QTimer *>(QStringLiteral("animationTimer"));
+        QVERIFY(timer && timer->isActive());
+        timer->stop();
+        QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+        QTRY_COMPARE(window.document().page, 1);
+        QVERIFY(timer->isActive());
+        timer->stop();
+        QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+        QVERIFY(!timer->isActive());
+        QCOMPARE(window.document().page, 1);
+        window.dispatch(QStringLiteral("animation"));
+        QTRY_VERIFY(!window.isBusy() && timer->isActive() && window.document().page == 0);
+        const auto other = files.filePath(QStringLiteral("other.png"));
+        QVERIFY(pattern(40, 30).save(other));
+        window.openPath(other);
+        QTRY_VERIFY(!window.isBusy() && window.document().path == other);
+        QVERIFY(!timer->isActive());
+        QCOMPARE(window.document().pixels.size(), QSize(40, 30));
     }
 #ifdef IX_TEST_ARCHIVE
     void imageArchivePagesAndPreview_data() {

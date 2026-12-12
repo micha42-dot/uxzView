@@ -38,6 +38,13 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
     auto *layout = dialogLayout(this);
     layout->setContentsMargins(12, 12, 12, 12);
     layout->setSpacing(10);
+    auto *search = new QLineEdit;
+    search->setObjectName(QStringLiteral("settingsSearch"));
+    search->setPlaceholderText(IX_TEXT("Einstellungen durchsuchen") + QStringLiteral("  (") +
+        QKeySequence(QKeySequence::Find).toString(QKeySequence::NativeText) + QLatin1Char(')'));
+    search->setAccessibleName(IX_TEXT("Einstellungen durchsuchen"));
+    search->setClearButtonEnabled(true);
+    layout->addWidget(search);
     auto *body = new QHBoxLayout;
     body->setSpacing(12);
     categories_ = new QListWidget;
@@ -54,11 +61,18 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
     pages_->setObjectName(QStringLiteral("settingsPages"));
     body->addWidget(categories_);
     body->addWidget(pages_, 1);
+    auto *results = new QListWidget;
+    results->setObjectName(QStringLiteral("settingsMatches"));
+    results->setAccessibleName(IX_TEXT("Suchergebnisse"));
+    results->setWordWrap(true);
+    results->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    results->hide();
+    body->addWidget(results, 1);
     layout->addLayout(body, 1);
     connect(categories_, &QListWidget::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);
     int categoryRowTotal = 0;
     int categoryLabelWidth = 0;
-    auto page = [this, &categoryRowTotal, &categoryLabelWidth](const QString &label) {
+    auto page = [this, &categoryRowTotal, &categoryLabelWidth](const QString &id, const QString &label) {
         auto *widget = new QWidget;
         auto *outer = new QVBoxLayout(widget);
         outer->setContentsMargins(0, 0, 0, 0);
@@ -71,6 +85,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
         outer->addLayout(form);
         outer->addStretch();
         auto *scroll = new QScrollArea;
+        scroll->setObjectName(id);
         scroll->setFrameShape(QFrame::NoFrame);
         scroll->setWidgetResizable(true);
         scroll->setWidget(widget);
@@ -88,7 +103,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
         // to show every category without scrolling. Guessing a fixed dialog
         // height silently broke as soon as the list grew (the 12th entry fell
         // outside the viewport on macOS, whose item metrics are taller).
-        categoryRowTotal += rowHeight + categories_->spacing();
+        categoryRowTotal += rowHeight + 2 * categories_->spacing();
         return form;
     };
     auto check = [&](QFormLayout *form, const QString &key, const QString &label, bool fallback) {
@@ -120,7 +135,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
         update(toggle->isChecked());
         QObject::connect(toggle, &QCheckBox::toggled, field, update);
     };
-    auto *display = page(IX_TEXT("Anzeige"));
+    auto *display = page(QStringLiteral("section/display"), IX_TEXT("Anzeige"));
     fit_ = new QComboBox;
     fit_->setObjectName(QStringLiteral("view/fit"));
     const QStringList fitLabels{IX_TEXT("Originalgröße (100 %)"),        IX_TEXT("An Fenster anpassen"),
@@ -153,7 +168,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
             updateColor();
         }
     });
-    auto *surface = page(IX_TEXT("Oberfläche"));
+    auto *surface = page(QStringLiteral("section/surface"), IX_TEXT("Oberfläche"));
     theme_ = new QComboBox;
     theme_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     theme_->setObjectName(QStringLiteral("ui/theme"));
@@ -193,7 +208,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
     check(surface, QStringLiteral("window/rememberGeometry"), IX_TEXT("Fenstergröße und Position merken"),
           true);
     // Dedicated page keeps the display controls roomy without a nested frame.
-    auto *previews = page(IX_TEXT("Vorschauen"));
+    auto *previews = page(QStringLiteral("section/previews"), IX_TEXT("Vorschauen"));
     previews->parentWidget()->setObjectName(QStringLiteral("previewSettingsPage"));
     auto *enabled = check(previews, QStringLiteral("view/previewStrip"),
                           IX_TEXT("Nachbarbilder unter dem aktuellen Bild anzeigen"), false);
@@ -211,7 +226,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
         settings.value(QStringLiteral("preview/background"), QStringLiteral("theme")))));
     previews->addRow(IX_TEXT("Hintergrund der Vorschaubilder:"), previewBackground_);
     dependentField(enabled, previews, previewBackground_);
-    auto *navigation = page(IX_TEXT("Navigation"));
+    auto *navigation = page(QStringLiteral("section/navigation"), IX_TEXT("Navigation"));
     sort_ = new QComboBox;
     sort_->setObjectName(QStringLiteral("navigation/sort"));
     sort_->addItems({IX_TEXT("Name (natürlich: 2 vor 10)"), IX_TEXT("Name (alphabetisch)"),
@@ -244,7 +259,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
           false);
     check(navigation, QStringLiteral("view/lockScroll"),
           IX_TEXT("Scrollposition beim Bildwechsel beibehalten"), false);
-    auto *controls = page(IX_TEXT("Steuerung"));
+    auto *controls = page(QStringLiteral("section/controls"), IX_TEXT("Steuerung"));
     controls->parentWidget()->setObjectName(QStringLiteral("controlsSettingsPage"));
     auto *mouseLabel = new QLabel(IX_TEXT("Maus"));
     mouseLabel->setObjectName(QStringLiteral("controlsMouseLabel"));
@@ -278,12 +293,12 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
                                                          int(ArrowNavigation::LeftRight))
                                               .toInt())))));
     controls->addRow(IX_TEXT("Bildnavigation mit Pfeiltasten:"), arrowKeys_);
-    auto *fullscreen = page(IX_TEXT("Vollbild"));
+    auto *fullscreen = page(QStringLiteral("section/fullscreen"), IX_TEXT("Vollbild"));
     fullscreen->parentWidget()->setObjectName(QStringLiteral("fullscreenSettingsPage"));
     connect(pages_, &QStackedWidget::currentChanged, this, [this, fullscreen, index = pages_->count() - 1](int row) {
         if (row == index && !fullscreenInfo_) buildFullscreenPage(fullscreen);
     });
-    auto *slideshow = page(IX_TEXT("Diashow"));
+    auto *slideshow = page(QStringLiteral("section/slideshow"), IX_TEXT("Diashow"));
     seconds_ = new QDoubleSpinBox;
     seconds_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     seconds_->setObjectName(QStringLiteral("slideshow/seconds"));
@@ -295,7 +310,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
     check(slideshow, QStringLiteral("slideshow/fullscreen"), IX_TEXT("Diashow im Vollbild starten"), true);
     check(slideshow, QStringLiteral("slideshow/repeat"), IX_TEXT("Nach dem letzten Bild wiederholen"), true);
     check(slideshow, QStringLiteral("slideshow/random"), IX_TEXT("Zufällige Reihenfolge"), false);
-    auto *capture = page(IX_TEXT("Screenshots"));
+    auto *capture = page(QStringLiteral("section/capture"), IX_TEXT("Screenshots"));
     captureShortcut_ = new QKeySequenceEdit(QKeySequence::fromString(
         settings.value(QStringLiteral("capture/shortcut"), QStringLiteral("Ctrl+Shift+F12")).toString(),
         QKeySequence::PortableText));
@@ -312,7 +327,8 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
            10000);
     check(capture, QStringLiteral("capture/currentScreen"),
           IX_TEXT("Bildschirm unter dem Mauszeiger aufnehmen"), true);
-    auto *performance = page(IX_TEXT("Leistung"));
+    auto *performance = page(QStringLiteral("section/performance"), IX_TEXT("Leistung"));
+    const int performanceIndex = pages_->count() - 1;
     auto *memory = number(performance, QStringLiteral("performance/memoryLimitMiB"),
                           IX_TEXT("Bildpuffer-Budget (Neustart):"), 0, 0, 1048576);
     memory->setSuffix(QStringLiteral(" MiB"));
@@ -332,7 +348,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
     previewCache->setSpecialValueText(IX_TEXT("Aus"));
     check(performance, QStringLiteral("performance/rawPreview"),
           IX_TEXT("Eingebettete RAW-Vorschauen verwenden (auch für Miniaturen)"), true);
-    number(performance, QStringLiteral("batch/parallelism"),
+    auto *parallel = number(performance, QStringLiteral("batch/parallelism"),
            IX_TEXT("Parallele Dateien beim Start einer neuen Batchkette:"), 2, 1, 4);
     auto *clear = new QPushButton(IX_TEXT("Bild- und Miniaturcaches jetzt leeren"));
     clear->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
@@ -342,12 +358,79 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
     cleared->setWordWrap(true);
     cleared->hide();
     performance->addRow(cleared);
+    // Build the monitor only on first visit. Its live budget reflects the
+    // running cache, even while the user is editing the next configuration.
+    auto *monitor = new QTimer(this);
+    monitor->setInterval(1000);
+    connect(pages_, &QStackedWidget::currentChanged, this, [=, this, update = std::function<void()>{}](int row) mutable {
+        if (row != performanceIndex) {
+            monitor->stop();
+            return;
+        }
+        if (!update) {
+            auto *usage = new QProgressBar;
+            usage->setObjectName(QStringLiteral("cacheUsage"));
+            usage->setRange(0, 100);
+            usage->setTextVisible(false);
+            auto *summary = new QLabel;
+            summary->setWordWrap(true);
+            summary->setObjectName(QStringLiteral("cacheSummary"));
+            performance->insertRow(0, summary);
+            performance->insertRow(1, usage);
+            update = [usage, summary] {
+                const auto u = ImageLoadCache::usage();
+                const auto size = [](qint64 bytes) { return QLocale().formattedDataSize(bytes, 1); };
+                usage->setValue(u.budget ? int(100 * u.total() / u.budget) : 0);
+                const auto text = IX_TEXT("Cache: %1 von %2 · Miniaturen: %3")
+                    .arg(size(u.total()), size(u.budget), size(u.previews));
+                summary->setText(text);
+                usage->setAccessibleName(text);
+            };
+            connect(monitor, &QTimer::timeout, this, update);
+            connect(clear, &QPushButton::clicked, this, update);
+            auto *profile = new QComboBox;
+            profile->setObjectName(QStringLiteral("performanceProfile"));
+            profile->setPlaceholderText(IX_TEXT("Individuell"));
+            profile->addItems({IX_TEXT("Speichersparend"), IX_TEXT("Ausgewogen"), IX_TEXT("Hoher Durchsatz")});
+            performance->insertRow(2, IX_TEXT("Leistungsprofil:"), profile);
+            struct Preset { int images, previews, files; };
+            const QList<Preset> presets{{64, 8, 1}, {192, 16, 2}, {384, 32, 4}};
+            auto sync = [=] {
+                for (int i = 0; i < presets.size(); ++i) {
+                    const auto p = presets.at(i);
+                    if (imageCache->value() == p.images && previewCache->value() == p.previews &&
+                        parallel->value() == p.files) {
+                        profile->setCurrentIndex(i);
+                        return;
+                    }
+                }
+                profile->setCurrentIndex(-1);
+            };
+            for (auto *spin : {imageCache, previewCache, parallel})
+                connect(spin, &QSpinBox::valueChanged, profile, sync);
+            connect(profile, &QComboBox::activated, this, [=](int index) {
+                const auto p = presets.at(index);
+                imageCache->setValue(p.images);
+                previewCache->setValue(p.previews);
+                parallel->setValue(p.files);
+            });
+            sync();
+            profile->setItemDelegate(new OptionItemDelegate(profile));
+            profile->setMinimumHeight(optionControlHeight(fontMetrics()));
+            profile->setMinimumWidth(160);
+            profile->setMaximumWidth(340);
+            profile->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            profile->installEventFilter(this);
+        }
+        monitor->start();
+        update();
+    });
     connect(clear, &QPushButton::clicked, this, [cleared] {
         ImageLoadCache::clear();
         cleared->setText(IX_TEXT("Caches geleert."));
         cleared->show();
     });
-    auto *crop = page(IX_TEXT("Freistellen"));
+    auto *crop = page(QStringLiteral("section/crop"), IX_TEXT("Freistellen"));
     crop->parentWidget()->setObjectName(QStringLiteral("cropSettingsPage"));
     connect(pages_, &QStackedWidget::currentChanged, this, [this, crop, index = pages_->count() - 1](int row) {
         if (row != index || cropRatios_) return;
@@ -355,7 +438,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
         crop->addRow(IX_TEXT("Eigene Seitenverhältnisse:"), cropRatios_);
         configureControls(crop->parentWidget());
     });
-    auto *storage = page(IX_TEXT("Speichern"));
+    auto *storage = page(QStringLiteral("section/storage"), IX_TEXT("Speichern"));
     storage->parentWidget()->setObjectName(QStringLiteral("saveSettingsPage"));
     savePreference_ = new QComboBox;
     savePreference_->setObjectName(QStringLiteral("save/preferOriginal"));
@@ -420,7 +503,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
     });
     // Experimental features live in their own section and are off unless the
     // user explicitly opts in. New unstable features go here first.
-    auto *experimental = page(IX_TEXT("Experimentell"));
+    auto *experimental = page(QStringLiteral("section/experimental"), IX_TEXT("Experimentell"));
     experimental->parentWidget()->setObjectName(QStringLiteral("experimentalSettingsPage"));
     // Wrapped explanation labels. Plain wrapping is deliberate: forcing
     // QSizePolicy::Ignored here let a label be laid out at zero width on some
@@ -446,6 +529,22 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
     // to the layout minimum and the dialog grows by exactly that much.
     categories_->setMinimumHeight(categoryRowTotal + 8); // 8 px: stylesheet padding
     const int controlHeight = optionControlHeight(fontMetrics());
+    // A scaled screen can have fewer logical pixels than the sidebar needs.
+    // Share its model so the compact selector and direct page links stay in sync.
+    if (available.width() < 600 || available.height() < categoryRowTotal + 176) {
+        auto *selector = new QComboBox;
+        selector->setObjectName(QStringLiteral("compactSettingsCategories"));
+        selector->setAccessibleName(categories_->accessibleName());
+        selector->setModel(categories_->model());
+        layout->insertWidget(1, selector);
+        connect(selector, &QComboBox::currentIndexChanged, this, [this](int index) {
+            categories_->setCurrentRow(index);
+        });
+        connect(categories_, &QListWidget::currentRowChanged, selector, &QComboBox::setCurrentIndex);
+        connect(selector, &QComboBox::activated, search, &QLineEdit::clear);
+        categories_->hide();
+        installEventFilter(this);
+    }
     configureControls(this);
     captureShortcut_->setMinimumHeight(controlHeight);
     // Sidebar width from the widest tracked label plus the list's own chrome
@@ -455,6 +554,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
     // "Screenshots" row.
     categories_->setFixedWidth(std::max(140, categoryLabelWidth + 32));
     categories_->setCurrentRow(0);
+    setupSearch(search, results);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     buttons->button(QDialogButtonBox::Cancel)->setText(IX_TEXT("Abbrechen"));
     for (auto *button : buttons->buttons()) {
@@ -513,6 +613,7 @@ void SettingsDialog::buildFullscreenPage(QFormLayout *fullscreen) {
     updateFullColor();
     fullscreen->addRow(fullColor);
     fullscreenInfo_ = new FullscreenInfoEditor;
+    fullscreenInfo_->setObjectName(QStringLiteral("fullscreen/infoEditor"));
     fullscreen->addRow(fullscreenInfo_);
     connect(fullColor, &QPushButton::clicked, this, [this, updateFullColor] {
         auto color = QColorDialog::getColor(fullscreenBackground_, this, IX_TEXT("Vollbild-Hintergrund"));
@@ -547,6 +648,29 @@ void SettingsDialog::configureControls(QWidget *root) {
     for (auto *button : root->findChildren<QPushButton *>()) button->setMinimumHeight(controlHeight);
 }
 bool SettingsDialog::eventFilter(QObject *object, QEvent *event) {
+    if (object == this && event->type() == QEvent::Resize) {
+        const bool compact = width() < 560 || height() < categories_->minimumHeight() + 104;
+        categories_->setVisible(!compact);
+        findChild<QComboBox *>(QStringLiteral("compactSettingsCategories"))->setVisible(compact);
+    }
+    if (event->type() == QEvent::KeyPress &&
+        (object->objectName() == QStringLiteral("settingsSearch") || object->objectName() == QStringLiteral("settingsMatches"))) {
+        auto *search = findChild<QLineEdit *>(QStringLiteral("settingsSearch"));
+        auto *results = findChild<QListWidget *>(QStringLiteral("settingsMatches"));
+        const int key = static_cast<QKeyEvent *>(event)->key();
+        if (!search->text().isEmpty()) {
+            if (key == Qt::Key_Escape) { search->clear(); search->setFocus(); return true; }
+            if (object == search && (key == Qt::Key_Down || key == Qt::Key_Up)) {
+                results->setCurrentRow(std::clamp(results->currentRow() + (key == Qt::Key_Down ? 1 : -1),
+                                                  0, std::max(0, results->count() - 1)));
+                return true;
+            }
+            if (key == Qt::Key_Enter || key == Qt::Key_Return) {
+                QMetaObject::invokeMethod(search, "returnPressed", Qt::DirectConnection);
+                return true;
+            }
+        }
+    }
     if (event->type() == QEvent::Wheel) {
         auto *field = qobject_cast<QWidget *>(object);
         if (field && !field->hasFocus()) {
@@ -556,7 +680,85 @@ bool SettingsDialog::eventFilter(QObject *object, QEvent *event) {
     }
     return QDialog::eventFilter(object, event);
 }
+void SettingsDialog::setupSearch(QLineEdit *search, QListWidget *results) {
+    auto *find = new QShortcut(QKeySequence::Find, this);
+    connect(find, &QShortcut::activated, this, [search] { search->setFocus(); search->selectAll(); });
+    search->installEventFilter(this);
+    results->installEventFilter(this);
+    connect(categories_, &QListWidget::itemClicked, search, &QLineEdit::clear);
+    connect(categories_, &QListWidget::currentRowChanged, search, &QLineEdit::clear);
+    connect(search, &QLineEdit::textChanged, this, [this, results](const QString &input) {
+        const auto terms = input.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        results->clear();
+        pages_->setVisible(terms.isEmpty());
+        results->setVisible(!terms.isEmpty());
+        if (terms.isEmpty()) return;
+        for (int i = 0; i < pages_->count(); ++i) {
+            const auto section = categories_->item(i)->text();
+            auto add = [&](QString label, const QString &target = {}) {
+                if (label.isEmpty()) return;
+                const auto text = section == label ? label : section + QStringLiteral("  ›  ") + label;
+                const auto haystack = text + QLatin1Char(' ') + target;
+                for (const auto &term : terms)
+                    if (!haystack.contains(term, Qt::CaseInsensitive)) return;
+                auto *item = new QListWidgetItem(text, results);
+                item->setData(Qt::UserRole, i);
+                item->setData(Qt::UserRole + 1, target);
+                item->setToolTip(text);
+            };
+            auto *page = pages_->widget(i);
+            add(section);
+            // Keep unopened editors lazy. Their entries resolve after the
+            // category switch, just like the direct menu shortcuts.
+            if (!fullscreenInfo_ && page->findChild<QWidget *>(QStringLiteral("fullscreenSettingsPage"))) {
+                add(IX_TEXT("Bildanpassung:"), QStringLiteral("fullscreen/fit"));
+                add(IX_TEXT("Bildschirm:"), QStringLiteral("fullscreen/screen"));
+                add(IX_TEXT("Mauszeiger ausblenden"), QStringLiteral("fullscreen/hideCursor"));
+                add(IX_TEXT("Informationen im Vollbild anzeigen"), QStringLiteral("fullscreen/infoEditor"));
+                add(IX_TEXT("Hintergrundfarbe:"), QStringLiteral("fullscreen/background"));
+            }
+            if (!cropRatios_ && page->findChild<QWidget *>(QStringLiteral("cropSettingsPage")))
+                add(IX_TEXT("Eigene Seitenverhältnisse:"), QStringLiteral("crop/customRatios"));
+            if (page->findChild<QWidget *>(QStringLiteral("performance/imageCacheMiB")) &&
+                !page->findChild<QComboBox *>(QStringLiteral("performanceProfile")))
+                add(IX_TEXT("Leistungsprofil:"), QStringLiteral("performanceProfile"));
+            for (auto *form : page->findChildren<QFormLayout *>()) {
+                for (int row = 0; row < form->rowCount(); ++row) {
+                    auto *field = form->itemAt(row, QFormLayout::FieldRole);
+                    if (!field) field = form->itemAt(row, QFormLayout::SpanningRole);
+                    auto *widget = field ? field->widget() : nullptr;
+                    if (!widget) continue;
+                    if (auto *label = qobject_cast<QLabel *>(form->labelForField(widget)))
+                        add(label->text(), widget->objectName());
+                    else if (widget == fullscreenInfo_)
+                        add(IX_TEXT("Informationen im Vollbild anzeigen"), widget->objectName());
+                    else if (auto *button = qobject_cast<QAbstractButton *>(widget))
+                        add(button->text(), widget->objectName());
+                }
+            }
+        }
+        if (!results->count()) {
+            auto *none = new QListWidgetItem(IX_TEXT("Keine Treffer"), results);
+            none->setFlags(Qt::NoItemFlags);
+        } else results->setCurrentRow(0);
+    });
+    auto jump = [this, search](QListWidgetItem *item) {
+        if (!item || !item->data(Qt::UserRole).isValid()) return;
+        const int row = item->data(Qt::UserRole).toInt();
+        const auto target = item->data(Qt::UserRole + 1).toString();
+        search->clear();
+        categories_->setCurrentRow(row);
+        if (!target.isEmpty()) selectPage(target);
+        else if (categories_->isVisible()) categories_->setFocus();
+        else if (auto *selector = findChild<QComboBox *>(QStringLiteral("compactSettingsCategories")))
+            selector->setFocus();
+    };
+    connect(results, &QListWidget::itemClicked, this, jump);
+    connect(results, &QListWidget::itemActivated, this, jump);
+    connect(search, &QLineEdit::returnPressed, this, [results, jump] { jump(results->currentItem()); });
+}
 void SettingsDialog::selectPage(const QString &objectName) {
+    if (objectName.isEmpty()) return;
     auto target = objectName;
     if (objectName.startsWith(QStringLiteral("fullscreen/"))) target = QStringLiteral("fullscreenSettingsPage");
     else if (objectName == QStringLiteral("crop/customRatios") || objectName == QStringLiteral("addCropRatio") ||
@@ -565,6 +767,10 @@ void SettingsDialog::selectPage(const QString &objectName) {
         for (int i = 0; i < pages_->count(); ++i)
             if (pages_->widget(i) == page || pages_->widget(i)->isAncestorOf(page)) {
                 categories_->setCurrentRow(i);
+                if (auto *scroll = qobject_cast<QScrollArea *>(pages_->widget(i)))
+                    scroll->ensureWidgetVisible(page);
+                if (page->isEnabled() && page->focusPolicy() != Qt::NoFocus)
+                    page->setFocus(Qt::ShortcutFocusReason);
                 return;
             }
 }
@@ -650,10 +856,16 @@ void SettingsDialog::accept() {
             return;
         }
     }
+    changed_ = switchMode;
     for (auto it = values.cbegin(); it != values.cend(); ++it)
-        if (settings.value(it.key()) != it.value())
+        if (settings.value(it.key()) != it.value()) {
+            changed_ = true;
             settings.setValue(it.key(), it.value());
-    settings.sync();
+        }
+    const auto page = pages_->currentWidget()->objectName();
+    const bool pageChanged = settings.value(QStringLiteral("ui/lastSettingsPage")).toString() != page;
+    if (pageChanged) settings.setValue(QStringLiteral("ui/lastSettingsPage"), page);
+    if (changed_ || pageChanged) settings.sync();
     if (settings.status() != QSettings::NoError) {
         QMessageBox::warning(this, IX_TEXT("Speichern"), IX_TEXT("Einstellungen konnten nicht gespeichert werden."));
         return;
@@ -661,7 +873,9 @@ void SettingsDialog::accept() {
     if (switchMode)
         QMessageBox::information(this, IX_TEXT("Speichern"), IX_TEXT("Der Speichermodus wird nach einem Neustart wirksam."));
     QDialog::accept();
-    if (auto *owner = qobject_cast<MainWindow *>(parentWidget()))
-        owner->applyControlSettings();
+    if (changed_) {
+        if (auto *owner = qobject_cast<MainWindow *>(parentWidget()))
+            owner->applyControlSettings();
+    }
 }
 } // namespace ix

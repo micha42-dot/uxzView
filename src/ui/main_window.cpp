@@ -280,24 +280,9 @@ MainWindow::MainWindow(QWidget *p, QString cacheRoot)
     animationTimer_.setParent(this);
     animationTimer_.setObjectName(QStringLiteral("animationTimer"));
     animationTimer_.setSingleShot(true);
-    connect(&animationTimer_, &QTimer::timeout, this, [this] {
-        if (!animationPlaying_)
-            return;
-        if (activity_.busy() || deferredOpen_ || QApplication::activeModalWidget()) {
-            animationTimer_.start(50);
-            return;
-        }
-        int next = document_.page + 1;
-        if (next >= document_.pageCount) {
-            next = 0;
-            if (document_.loopCount >= 0 && ++animationLoops_ > document_.loopCount) {
-                stopAnimation();
-                animationEnded_ = true;
-                return;
-            }
-        }
-        openRequested({document_.path, next, false, {}, true});
-    });
+    animationTimer_.setTimerType(Qt::PreciseTimer);
+    gifPool_.setMaxThreadCount(1);
+    connect(&animationTimer_, &QTimer::timeout, this, &MainWindow::advanceAnimation);
     connect(&hotfolder_, &QFileSystemWatcher::directoryChanged, this, [this] { directoryDebounce_.start(); });
     directoryDebounce_.setSingleShot(true);
     directoryDebounce_.setInterval(180);
@@ -368,6 +353,8 @@ MainWindow::MainWindow(QWidget *p, QString cacheRoot)
     QTimer::singleShot(150, this, &MainWindow::warmSaveUi);
 }
 MainWindow::~MainWindow() {
+    discardGif();
+    gifPool_.waitForDone();
     // Workers capture value inputs and only queue GUI delivery. Join before
     // member/child destruction so no preview callback can outlive this owner.
     disconnect(&worker_, nullptr, this, nullptr);
@@ -809,6 +796,25 @@ void MainWindow::buildExtraFeatures() {
     auto *viewMenu = ensureRootMenu(*menuBar(), QStringLiteral("ansicht"), QStringLiteral("&Ansicht"));
     auto *options = ensureRootMenu(*menuBar(), QStringLiteral("optionen"), QStringLiteral("&Optionen"));
     options->setToolTipsVisible(true);
+    const auto settingsIndex = options->actions().indexOf(actions_.value(QStringLiteral("settings")));
+    auto *anchor = options->actions().value(settingsIndex + 1);
+    auto shortcutPage = [this, options, anchor](const QString &title, const QString &command) {
+        auto *action = new QAction(options);
+        action->setObjectName(command);
+        bindUiText(action, "text", title);
+        options->insertAction(anchor, action);
+        connect(action, &QAction::triggered, this, [this, command] { dispatch(command); });
+    };
+    shortcutPage(QStringLiteral("Sprache ändern..."), QStringLiteral("languageSettings"));
+    shortcutPage(QStringLiteral("Leistung und Speicher …"), QStringLiteral("performanceSettings"));
+    if (auto *keys = findChild<QAction *>(QStringLiteral("keyboardHelp")))
+        options->insertAction(anchor, keys);
+    connect(options, &QMenu::aboutToShow, this, [this] {
+        if (auto *action = actions_.value(QStringLiteral("animation")); action && document_.animated)
+            action->setText(animationEnded_ ? IX_TEXT("Animation neu starten")
+                            : animationPlaying_ && document_.animated ? IX_TEXT("Animation pausieren")
+                                                                       : IX_TEXT("Animation fortsetzen"));
+    });
     auto *fileMenu = ensureRootMenu(*menuBar(), QStringLiteral("datei"), QStringLiteral("&Datei"));
     auto *displayOptions = viewMenu->findChild<QMenu *>(QStringLiteral("anzeige-optionen"));
     auto *info = new QAction(viewMenu);
@@ -1014,13 +1020,7 @@ void MainWindow::openRequested(DeferredOpen request) {
     auto registry = registry_;
     bool rawPreview = !request.animationFrame && QSettings().value(QStringLiteral("performance/rawPreview"), true).toBool();
     bool same = path == document_.path;
-    if (request.animationFrame && same && document_.format == "gif" && !document_.modified) {
-        if (!gifPlayback_) gifPlayback_ = std::make_shared<GifPlayback>();
-    } else {
-        gifPlayback_.reset();
-    }
-    const auto playback = gifPlayback_;
-    const auto currentFrame = playback ? document_ : ImageDocument{};
+    discardGif();
     const int generation = ++loadGeneration_;
     QPointer<MainWindow> self(this);
     activeOpen_ = std::move(request);
@@ -1028,10 +1028,6 @@ void MainWindow::openRequested(DeferredOpen request) {
     beginWork(
         [=] {
             const ImageLoadRequest request{path, pageIndex, manage, sharp, rawPreview};
-            if (playback) {
-                if (auto frame = playback->readFrame(currentFrame, request, *cancel))
-                    return WorkResult{std::move(frame->document), std::move(frame->display), {}};
-            }
             auto result = loadImage(registry, request, [self, generation, cancel](QImage preview) {
                 if (!self) return;
                 QMetaObject::invokeMethod(self, [self, preview = std::move(preview), generation, cancel] {
@@ -1088,6 +1084,7 @@ void MainWindow::handleLoadFailure(const QString &error, DeferredOpen request) {
         });
 }
 void MainWindow::installDocument(ImageDocument d, QImage display, bool clearHistory) {
+    discardGif();
     // Any installed document ends the black state a deletion left behind, so a
     // stale resume slot can never redirect a later navigation. It also ends a
     // pending color pick: the armed click belongs to the previous pixels.
@@ -1153,7 +1150,7 @@ void MainWindow::installDocument(ImageDocument d, QImage display, bool clearHist
     stage("status");
     view_->setFocus(Qt::OtherFocusReason);
     if (document_.animated && !document_.modified && animationPlaying_)
-        animationTimer_.start(document_.delayMs);
+        scheduleAnimation();
     else if (!document_.animated)
         stopAnimation();
     // Allow the newly installed image to paint before building the picker.
@@ -1429,6 +1426,10 @@ void MainWindow::refreshState() {
             enabled = document_.pageCount > 1;
         action->setEnabled(enabled && !activity_.busy());
     }
+    updatePageActions();
+    zoom_->setEnabled(!activity_.busy() && !document_.empty());
+}
+void MainWindow::updatePageActions() {
     for (auto *a : toolbar_->actions()) {
         if (a->objectName() == QStringLiteral("previousPage")) {
             a->setVisible(document_.pageCount > 1);
@@ -1439,7 +1440,6 @@ void MainWindow::refreshState() {
             a->setEnabled(!activity_.busy() && document_.page + 1 < document_.pageCount);
         }
     }
-    zoom_->setEnabled(!activity_.busy() && !document_.empty());
 }
 QString MainWindow::busyHint() const {
     switch (activity_.phase()) {
@@ -1641,6 +1641,12 @@ void MainWindow::setToolbarActionIcons() {
 }
 void MainWindow::changeEvent(QEvent *event) {
     QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::WindowStateChange && document_.animated && animationPlaying_) {
+        if (isMinimized()) animationTimer_.stop();
+        else if (static_cast<QWindowStateChangeEvent *>(event)->oldState().testFlag(Qt::WindowMinimized)
+                 && !document_.modified && !activeOpen_)
+            scheduleAnimation();
+    }
     if (event->type() == QEvent::LanguageChange) {
         retranslateUiText(this);
         updateStatus();
@@ -1737,8 +1743,104 @@ void MainWindow::displayCurrent() {
     bool manage = colorManage_, sharp = displaySharpen_;
     beginWork([=] { return WorkResult{d, displayImage(d.pixels, manage, sharp), {}}; }, WorkMode::Display);
 }
-void MainWindow::stopAnimation() {
+void MainWindow::discardGif() {
+    if (gifCancel_) gifCancel_->store(true);
+    gifCancel_.reset();
     gifPlayback_.reset();
+    if (gifFrame_) {
+        gifFrame_->deleteLater();
+        gifFrame_ = nullptr;
+    }
+}
+void MainWindow::scheduleAnimation(bool continuing) {
+    if (isMinimized()) return;
+    if (!continuing) {
+        frameClock_.start();
+        frameDeadline_ = 0;
+    }
+    const auto now = frameClock_.elapsed();
+    frameDeadline_ += document_.delayMs;
+    // Compensate for small scheduling delays, but never replay a backlog.
+    if (frameDeadline_ - now < document_.delayMs / 2)
+        frameDeadline_ = now + document_.delayMs;
+    animationTimer_.start(int(frameDeadline_ - now));
+    if (document_.format != "gif" || document_.modified || document_.pageCount < 2)
+        return;
+    const int next = (document_.page + 1) % document_.pageCount;
+    if (!next && document_.loopCount >= 0 && animationLoops_ >= document_.loopCount)
+        return;
+
+    // Pause retains both the decoder cursor and the pending frame. Check
+    // the file again on the serial decoder thread before reusing that frame.
+    QFuture<WorkResult> paused;
+    const bool resume = gifFrame_ != nullptr;
+    if (resume) {
+        paused = gifFrame_->future();
+        gifFrame_->deleteLater();
+    }
+    if (!gifPlayback_) {
+        gifPlayback_ = std::make_shared<GifPlayback>();
+        gifCancel_ = std::make_shared<std::atomic_bool>(false);
+    }
+    auto *job = gifFrame_ = new QFutureWatcher<WorkResult>(this);
+    connect(job, &QFutureWatcherBase::finished, this, [this, job] {
+        if (job == gifFrame_ && animationPlaying_ && !animationTimer_.isActive())
+            advanceAnimation();
+    });
+    const auto current = document_;
+    const ImageLoadRequest request{current.path, next, colorManage_, displaySharpen_, false};
+    job->setFuture(QtConcurrent::run(&gifPool_, [current, request, paused, resume,
+                                                 decoder = gifPlayback_, cancel = gifCancel_] {
+        try {
+            if (cancel->load()) return WorkResult{};
+            if (resume && imageFileKey(current.path) == current.sourceRevision)
+                return paused.result();
+            if (auto frame = decoder->readFrame(current, request, *cancel))
+                return WorkResult{std::move(frame->document), std::move(frame->display), {}};
+        } catch (...) {
+            // Let the regular load path diagnose failures.
+        }
+        return WorkResult{};
+    }));
+}
+void MainWindow::advanceAnimation() {
+    if (!animationPlaying_ || isMinimized()) return;
+    if (activity_.busy() || deferredOpen_ || QApplication::activeModalWidget()) {
+        animationTimer_.start(50);
+        frameDeadline_ = frameClock_.elapsed() + 50;
+        return;
+    }
+    if (gifFrame_ && !gifFrame_->isFinished()) return;
+    int next = document_.page + 1;
+    if (next >= document_.pageCount) {
+        next = 0;
+        if (document_.loopCount >= 0 && ++animationLoops_ > document_.loopCount) {
+            stopAnimation();
+            animationEnded_ = true;
+            return;
+        }
+    }
+    if (gifFrame_) {
+        auto *job = std::exchange(gifFrame_, nullptr);
+        auto frame = job->future().takeResult();
+        job->deleteLater();
+        if (!frame.document.empty() && frame.document.page == next &&
+            frame.document.sourceRevision == document_.sourceRevision && !document_.modified) {
+            const bool updateAll = isFullScreen() || frame.document.pixels.depth() != document_.pixels.depth()
+                                   || frame.document.pixels.size() != document_.pixels.size();
+            document_ = std::move(frame.document);
+            view_->setAnimationFrame(frame.display.isNull() ? document_.pixels : std::move(frame.display));
+            if (next <= 1 || next + 1 == document_.pageCount) updatePageActions();
+            if (updateAll) updateStatus();
+            else updateSelectionStatus();
+            scheduleAnimation(true);
+            return;
+        }
+    }
+    openRequested({document_.path, next, false, {}, true});
+}
+void MainWindow::stopAnimation() {
+    discardGif();
     animationTimer_.stop();
     animationPlaying_ = false;
     animationEnded_ = false;
@@ -1911,7 +2013,8 @@ void MainWindow::dispatch(const QString &cmd) {
         return;
     }
     if (cmd == QStringLiteral("settings") || cmd == QStringLiteral("cropSettings") ||
-        cmd == QStringLiteral("toolbarSettings") || cmd == QStringLiteral("fullscreenSettings")) {
+        cmd == QStringLiteral("toolbarSettings") || cmd == QStringLiteral("fullscreenSettings") ||
+        cmd == QStringLiteral("performanceSettings") || cmd == QStringLiteral("languageSettings")) {
         const QSettings before;
         const auto fit = before.value(QStringLiteral("view/fit"), int(ImageView::Fit::LargeOnly)).toInt();
         const auto sort = before.value(QStringLiteral("navigation/sort"), 0).toInt();
@@ -1927,7 +2030,13 @@ void MainWindow::dispatch(const QString &cmd) {
             dialog.selectPage(QStringLiteral("toolbar/iconSize"));
         else if (cmd == QStringLiteral("fullscreenSettings"))
             dialog.selectPage(QStringLiteral("fullscreen/fit"));
-        if (dialog.exec() == QDialog::Accepted) {
+        else if (cmd == QStringLiteral("languageSettings"))
+            dialog.selectPage(QStringLiteral("ui/language"));
+        else if (cmd == QStringLiteral("performanceSettings"))
+            dialog.selectPage(QStringLiteral("performance/imageCacheMiB"));
+        else
+            dialog.selectPage(before.value(QStringLiteral("ui/lastSettingsPage")).toString());
+        if (dialog.exec() == QDialog::Accepted && dialog.hasChanges()) {
             const QSettings after;
             const auto language = after.value(QStringLiteral("ui/language"), uiLanguage()).toString();
             if (language != uiLanguage()) applyInterfaceLanguage(language);
@@ -2560,7 +2669,6 @@ void MainWindow::dispatch(const QString &cmd) {
     }
     if (cmd == QStringLiteral("animation")) {
         if (animationPlaying_) {
-            gifPlayback_.reset();
             animationTimer_.stop();
             animationPlaying_ = false;
             return;
@@ -2573,7 +2681,7 @@ void MainWindow::dispatch(const QString &cmd) {
             animationLoops_ = 0;
             openPath(document_.path, 0, false);
         } else
-            animationTimer_.start(document_.delayMs);
+            scheduleAnimation();
         return;
     }
     if (cmd == QStringLiteral("hotfolder")) {
@@ -2709,6 +2817,9 @@ void MainWindow::closeEvent(QCloseEvent *e) {
         e->ignore();
         return;
     }
+    directoryDebounce_.stop();
+    directoryIndex_->cancel();
+    if (prefetchCancel_) prefetchCancel_->store(true);
     QSettings s;
     if (s.value(QStringLiteral("window/rememberGeometry"), true).toBool())
         s.setValue(QStringLiteral("window/geometry"),

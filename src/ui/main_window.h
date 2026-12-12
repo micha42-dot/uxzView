@@ -13,6 +13,7 @@
 #include <QByteArray>
 #include <QFileSystemWatcher>
 #include <QFutureWatcher>
+#include <QElapsedTimer>
 #include <QJsonObject>
 #include <QMainWindow>
 #include <QSettings>
@@ -148,6 +149,11 @@ class MainWindow : public QMainWindow {
     SlideshowController slideshow_;
     QTimer animationTimer_, deferredOpenTimer_;
     std::shared_ptr<GifPlayback> gifPlayback_;
+    QThreadPool gifPool_;
+    QFutureWatcher<WorkResult> *gifFrame_ = nullptr;
+    std::shared_ptr<std::atomic_bool> gifCancel_;
+    QElapsedTimer frameClock_;
+    qint64 frameDeadline_ = 0;
     struct DeferredOpen {
         QString path;
         int page;
@@ -213,6 +219,10 @@ class MainWindow : public QMainWindow {
     void recentMenu(QMenu *, const QStringList &paths);
     void showError(const QString &error);
     void stopAnimation();
+    void discardGif();
+    void scheduleAnimation(bool continuing = false);
+    void advanceAnimation();
+    void updatePageActions();
     void displayCurrent();
     void deliverDeferredOpen();
     std::shared_ptr<std::atomic_bool> loadCancelled_;

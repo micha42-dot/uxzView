@@ -1446,6 +1446,88 @@ QJsonObject profileRawPreviews() {
     return {{QStringLiteral("samples"), rows}, {QStringLiteral("note"),
         QStringLiteral("Seven alternating calls, warm filesystem, empty thumbnail cache. Measures embedded previews only, including RAW parsing; optional baseline uses the previously built module. Not full RAW development.")}};
 }
+QJsonObject profileGifWindow(const QString &path) {
+    QTemporaryDir profile;
+    if (!profile.isValid()) return {{QStringLiteral("error"), profile.errorString()}};
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profile.path());
+    auto window = std::make_unique<ix::MainWindow>();
+    window->resize(900, 650);
+    window->show();
+    QEventLoop loop;
+    QElapsedTimer clock;
+    QJsonArray intervals;
+    int last = -1, expectedMs = 0;
+    qint64 previous = 0;
+    QJsonObject report;
+#ifdef Q_OS_WIN
+    const auto cpuMs = [] {
+        FILETIME created{}, exited{}, kernel{}, user{};
+        if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return -1.0;
+        const auto ticks = [](FILETIME t) { return (quint64(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+        return (ticks(kernel) + ticks(user)) / 10000.0;
+    };
+    double startCpu = 0;
+    quint64 peak = 0;
+#endif
+    class PaintProbe final : public QObject {
+      public:
+        std::function<void()> paint;
+        bool eventFilter(QObject *, QEvent *event) override {
+            if (event->type() == QEvent::Paint) paint();
+            return false;
+        }
+    } probe;
+    probe.paint = [&] {
+        const auto &doc = window->document();
+        if (doc.empty() || doc.page == last) return;
+        if (!doc.animated || doc.format != "gif" || doc.page != last + 1) {
+            report.insert(QStringLiteral("error"), QStringLiteral("Unexpected or skipped GIF frame"));
+            loop.quit();
+            return;
+        }
+        if (last < 0) {
+            clock.start();
+#ifdef Q_OS_WIN
+            startCpu = cpuMs();
+#endif
+        } else {
+            const auto now = clock.nsecsElapsed();
+            intervals.append((now - previous) / 1e6);
+            previous = now;
+        }
+#ifdef Q_OS_WIN
+        PROCESS_MEMORY_COUNTERS_EX memory{};
+        if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&memory), sizeof(memory)))
+            peak = std::max(peak, quint64(memory.PrivateUsage));
+#endif
+        last = doc.page;
+        if (last + 1 < doc.pageCount) {
+            expectedMs += doc.delayMs;
+            return;
+        }
+        report.insert(QStringLiteral("expected_ms"), expectedMs);
+        report.insert(QStringLiteral("intervals_ms"), intervals);
+        report.insert(QStringLiteral("fps"), intervals.size() * 1e9 / previous);
+#ifdef Q_OS_WIN
+        report.insert(QStringLiteral("cpu_ms"), cpuMs() - startCpu);
+        report.insert(QStringLiteral("peak_private_bytes_at_paint"), qint64(peak));
+#endif
+        loop.quit();
+    };
+    window->findChild<ix::ImageView *>()->viewport()->installEventFilter(&probe);
+    QTimer::singleShot(180000, &loop, &QEventLoop::quit);
+    window->openPath(path);
+    loop.exec();
+    if (report.isEmpty()) return {{QStringLiteral("error"), QStringLiteral("Playback incomplete")},
+                                  {QStringLiteral("last_painted_page"), last}};
+    clock.restart();
+    const bool accepted = window->close();
+    window.reset();
+    report.insert(QStringLiteral("close_ms"), clock.nsecsElapsed() / 1e6);
+    report.insert(QStringLiteral("closed"), accepted);
+    return report;
+}
 QJsonObject profileGifPlayback(const QString &path) {
     ix::CodecRegistry registry;
     ix::ImageLoadCache::configure(0, 0, true);
@@ -1734,8 +1816,11 @@ int main(int argc, char **argv) {
     QCoreApplication::setApplicationName(QStringLiteral("Isolated"));
     ix::configureDesktopAppearance();
     QApplication::setStyle(QStyleFactory::create(QStringLiteral("windows")));
-    if (app.arguments().contains(QStringLiteral("--profile-gif"))) {
-        const auto report = profileGifPlayback(app.arguments().value(app.arguments().indexOf(QStringLiteral("--profile-gif")) + 1));
+    const bool gifWindow = app.arguments().contains(QStringLiteral("--profile-gif-window"));
+    if (gifWindow || app.arguments().contains(QStringLiteral("--profile-gif"))) {
+        const auto option = gifWindow ? QStringLiteral("--profile-gif-window") : QStringLiteral("--profile-gif");
+        const auto path = app.arguments().value(app.arguments().indexOf(option) + 1);
+        const auto report = gifWindow ? profileGifWindow(path) : profileGifPlayback(path);
         QFile output(app.arguments().value(1));
         if (!output.open(QIODevice::WriteOnly)) return 4;
         output.write(QJsonDocument(report).toJson());

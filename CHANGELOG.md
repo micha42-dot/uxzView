@@ -1,5 +1,15 @@
 # Änderungen
 
+## 0.6.2
+
+- Einstellungen mit Strg+F durchsuchen und direkt zum gewünschten Feld springen. Das Optionsmenü führt auch direkt zu Sprache, Leistung und Tastenkürzeln.
+- Die Leistungsseite zeigt die aktuelle Cachebelegung und bietet drei Vorgaben für Bildcache, Miniaturen und parallele Stapelverarbeitung.
+- Minimierte Fenster unterbrechen die Animation bis zur Rückkehr. Beim Schließen werden laufende Ordnersuchen früher abgebrochen.
+
+## 0.6.1
+
+- GIFs bereiten ein Folgebild im Hintergrund vor. Die Wiedergabe berücksichtigt die jeweilige Bilddauer und behält Zoom und Auswahl bei. Pause und Schließen bleiben während der Vorbereitung verfügbar.
+
 ## 0.6.0
 
 - Die Menüs für zuletzt geöffnete und gespeicherte Dateien sowie für

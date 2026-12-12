@@ -119,7 +119,7 @@ std::optional<PreparedImage> GifPlayback::readFrame(const ImageDocument &current
             return {};
         }
         pixels = reader_->read();
-        if (pixels.isNull() || !safeSize(pixels.size(), std::max(8, pixels.depth() / 8))) {
+        if (cancel.load() || pixels.isNull() || !safeSize(pixels.size(), std::max(8, pixels.depth() / 8))) {
             reader_.reset();
             return {};
         }

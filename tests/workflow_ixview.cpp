@@ -401,6 +401,8 @@ class WorkflowTests : public QObject {
         QTest::addColumn<QString>("command");
         QTest::addColumn<QString>("control");
         QTest::newRow("toolbar") << QStringLiteral("toolbarSettings") << QStringLiteral("toolbar/iconSize");
+        QTest::newRow("language") << QStringLiteral("languageSettings") << QStringLiteral("ui/language");
+        QTest::newRow("performance") << QStringLiteral("performanceSettings") << QStringLiteral("performance/imageCacheMiB");
         QTest::newRow("fullscreen") << QStringLiteral("fullscreenSettings") << QStringLiteral("fullscreen/fit");
     }
     void settingsMenusOpenTheirOwnPage() {

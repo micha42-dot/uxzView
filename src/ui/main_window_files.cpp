@@ -75,6 +75,9 @@ void MainWindow::startSaveFormatsWarmup() {
 
 void MainWindow::warmSaveUi() {
     if (saveUiWarmed_ || !isVisible() || activity_.busy() || QApplication::activeModalWidget()) return;
+    // Building native picker surfaces on the GUI thread can stall playback.
+    // Save still creates them on demand, and the next static image retries.
+    if (animationPlaying_ && document_.animated) return;
     saveUiWarmed_ = true;
     const bool trace = qEnvironmentVariableIntValue("IX_PROFILE_SAVE") != 0;
     QElapsedTimer elapsed;

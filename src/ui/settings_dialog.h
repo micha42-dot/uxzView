@@ -4,6 +4,7 @@
 #include <QDialog>
 #include <QMap>
 class QCheckBox;
+class QLineEdit;
 class QFormLayout;
 class QSpinBox;
 class QComboBox;
@@ -19,6 +20,7 @@ class SettingsDialog : public QDialog {
     Q_OBJECT
   public:
     explicit SettingsDialog(QWidget *parent = nullptr, QString storageHome = {});
+    bool hasChanges() const { return changed_; }
     void selectPage(const QString &objectName);
 
   protected:
@@ -26,6 +28,8 @@ class SettingsDialog : public QDialog {
     bool eventFilter(QObject *object, QEvent *event) override;
 
   private:
+    bool changed_ = false;
+    void setupSearch(QLineEdit *search, QListWidget *results);
     void configureControls(QWidget *root);
     void buildFullscreenPage(QFormLayout *form);
     QMap<QString, QCheckBox *> checks_;

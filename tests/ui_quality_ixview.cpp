@@ -503,9 +503,16 @@ class UiQualityTests : public QObject {
         auto *categories=dialog.findChild<QListWidget *>(QStringLiteral("settingsCategories"));
         auto *pages=dialog.findChild<QStackedWidget *>(QStringLiteral("settingsPages"));
         QVERIFY(categories && pages); QCOMPARE(categories->count(),12);
+        auto *selector=dialog.findChild<QComboBox *>(QStringLiteral("compactSettingsCategories"));
+        const bool compact=selector && selector->isVisible();
+        QCOMPARE(categories->isVisible(), !compact);
+        if (compact) QCOMPARE(selector->count(), categories->count());
         const auto size=dialog.size();
         for(int i=0;i<categories->count();++i) {
-            categories->setCurrentRow(i); QCoreApplication::processEvents();
+            if (compact) selector->setCurrentIndex(i);
+            else categories->setCurrentRow(i);
+            QCoreApplication::processEvents();
+            QCOMPARE(pages->currentIndex(), i);
             auto *scroll=qobject_cast<QScrollArea *>(pages->currentWidget()); QVERIFY(scroll);
             // Report the measured geometry on failure. Without this the ctest
             // output only says "compared values are not the same", which left
@@ -528,8 +535,9 @@ class UiQualityTests : public QObject {
             // guards as well. Horizontal elision is expected for a fixed-width
             // sidebar with long localized labels (the list hides its horizontal
             // scrollbar on purpose), so it must not fail the check.
-            QVERIFY2(itemRect.top() >= 0 && itemRect.bottom() < categories->viewport()->height(),
-                     reported.constData());
+            if (compact) QCOMPARE(selector->currentText(), categories->item(i)->text());
+            else QVERIFY2(itemRect.top() >= 0 && itemRect.bottom() < categories->viewport()->height(),
+                          reported.constData());
             QVERIFY2(scroll->horizontalScrollBar()->maximum() == 0, reported.constData());
             for(auto *number:scroll->findChildren<QSpinBox *>()) QVERIFY(number->width() <= 200);
             for(auto *number:scroll->findChildren<QDoubleSpinBox *>()) QVERIFY(number->width() <= 200);
@@ -566,7 +574,11 @@ class UiQualityTests : public QObject {
         dialog.selectPage(QStringLiteral("previewSettingsPage"));
         auto *enabled=dialog.findChild<QCheckBox *>(QStringLiteral("view/previewStrip")); enabled->setChecked(true);
         auto *spin=dialog.findChild<QSpinBox *>(QStringLiteral("preview/previous")); spin->setValue(2);
-        auto *categories=dialog.findChild<QListWidget *>(QStringLiteral("settingsCategories")); categories->setFocus();
+        QWidget *categories=dialog.findChild<QListWidget *>(QStringLiteral("settingsCategories"));
+        if (!categories->isVisible())
+            categories=dialog.findChild<QComboBox *>(QStringLiteral("compactSettingsCategories"));
+        QVERIFY(categories && categories->isVisible());
+        categories->setFocus();
         auto wheel=[](QWidget *field) {
             const auto point=field->rect().center();
             QWheelEvent event(QPointF(point),QPointF(field->mapToGlobal(point)),{},QPoint(0,120),
@@ -577,7 +589,8 @@ class UiQualityTests : public QObject {
         spin->setFocus(); QCoreApplication::processEvents(); wheel(spin); QCOMPARE(spin->value(),3);
         dialog.selectPage(QStringLiteral("view/fit"));
         auto *combo=dialog.findChild<QComboBox *>(QStringLiteral("view/fit")); combo->setCurrentIndex(2);
-        categories->setFocus(); wheel(combo); QCOMPARE(combo->currentIndex(),2);
+        categories->setFocus(); QVERIFY(!combo->hasFocus());
+        wheel(combo); QCOMPARE(combo->currentIndex(),2);
         combo->setFocus(); QCoreApplication::processEvents(); wheel(combo); QCOMPARE(combo->currentIndex(),1);
         dialog.reject();
     }
