@@ -149,7 +149,11 @@ jobs:
         run: python3 tests/check_linux_module_deployment.py
       - name: macOS libraries
         if: runner.os == 'macOS'
-        run: brew install cmake ninja pkg-config jpeg-turbo exiv2 libtiff libraw little-cms2
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: '1'
+          HOMEBREW_NO_COLOR: '1'
+          CI_RUNNER_KIND: ${{ runner.environment }}
+        run: python scripts/ci_macos_libraries.py
       - uses: jurplel/install-qt-action@v4
         with:
           setup-python: false
