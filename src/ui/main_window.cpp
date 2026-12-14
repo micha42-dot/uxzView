@@ -68,17 +68,6 @@ class ZoomComboBox final : public QComboBox {
                                        center + QPointF(3, -1.5)});
     }
 };
-void updateRecentSetting(QSettings &settings, const QString &key, const QString &path) {
-    const auto setting = QStringLiteral("files/") + key;
-    const auto previous = settings.value(setting).toStringList();
-    auto list = previous;
-    list.removeAll(path);
-    list.prepend(path);
-    while (list.size() > 15)
-        list.removeLast();
-    if (list != previous)
-        settings.setValue(setting, list);
-}
 QKeySequence shortcut(QString s) {
     s.replace(QStringLiteral("Strg"), QStringLiteral("Ctrl"));
     s.replace(QStringLiteral("Entf"), QStringLiteral("Del"));
@@ -959,10 +948,6 @@ void MainWindow::buildExtraFeatures() {
     strip->setChecked(QSettings().value(QStringLiteral("view/previewStrip"), false).toBool());
     search->setChecked(QSettings().value(QStringLiteral("view/actionSearch"), false).toBool());
 }
-void MainWindow::updateRecent(const QString &key, const QString &path) {
-    QSettings s;
-    updateRecentSetting(s, key, path);
-}
 void MainWindow::showError(const QString &error) {
     QMessageBox message(QMessageBox::Warning, QStringLiteral("üxzView"), localized(error), QMessageBox::Ok, this);
     message.setTextFormat(Qt::PlainText);
@@ -1139,15 +1124,8 @@ void MainWindow::installDocument(ImageDocument d, QImage display, bool clearHist
         view_->verticalScrollBar()->setValue(sy);
     }
     stage("view");
-    if (!sameAnimation && !document_.path.isEmpty()) {
-        // One settings instance coalesces portable INI writes. Reopening the
-        // current file need not rewrite an unchanged history/directory at all.
-        QSettings settings;
-        updateRecentSetting(settings, QStringLiteral("recent"), document_.path);
-        const auto directory = QFileInfo(document_.path).absolutePath();
-        if (settings.value(QStringLiteral("files/directory")).toString() != directory)
-            settings.setValue(QStringLiteral("files/directory"), directory);
-    }
+    if (!sameAnimation && !document_.path.isEmpty())
+        rememberOpenedFile(document_.path);
     stage("recent");
     if (!sameAnimation) refreshFiles();
     stage("directory");

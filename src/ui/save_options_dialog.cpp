@@ -105,15 +105,14 @@ SaveOptionsDialog::SaveOptionsDialog(const CodecRegistry &registry, QWidget *own
     rowsLayout->addWidget(qualityCaption);
     rowsLayout->addWidget(qualityRow_);
     connect(qualitySlider_, &QSlider::valueChanged, this, [this](int value) {
-        if (qualitySpin_->value() != value)
-            qualitySpin_->setValue(value);
+        const QSignalBlocker block(qualitySpin_);
+        qualitySpin_->setValue(value);
         collect();
     });
     connect(qualitySpin_, &QSpinBox::valueChanged, this, [this](int value) {
-        if (qualitySlider_->value() != value)
-            qualitySlider_->setValue(value);
-        else
-            collect();
+        const QSignalBlocker block(qualitySlider_);
+        qualitySlider_->setValue(value);
+        collect();
     });
     jpegRow_ = new QWidget(this);
     auto *jpegLayout = new QVBoxLayout(jpegRow_);

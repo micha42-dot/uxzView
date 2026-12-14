@@ -13,6 +13,7 @@
 #include <functional>
 #include <optional>
 class QImage;
+class QSettings;
 namespace ix {
 struct ImageDocument;
 class CodecRegistry;
@@ -63,6 +64,8 @@ SaveOptions defaultSaveOptions(const QByteArray &format);
 CodecRegistry::EncodeOptions saveEncodeOptions(const SaveOptions &options);
 // Persistence helpers (QSettings-backed, portable-compatible).
 SaveOptions loadSaveOptions(const QByteArray &format);
+void cacheSaveOptions(const SaveOptions &options);
+void writeSaveOptions(QSettings &settings, const SaveOptions &options);
 void storeSaveOptions(const SaveOptions &options);
 // Named profiles: map profile name -> options JSON.
 QJsonObject loadSaveProfiles();

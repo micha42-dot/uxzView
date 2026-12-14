@@ -217,7 +217,7 @@ class MainWindow : public QMainWindow {
     void fullscreen();
     void commitZoomEdit();
     void startSlideshow(bool showDialog);
-    static void updateRecent(const QString &key, const QString &path);
+    static void rememberOpenedFile(const QString &path);
     void recentMenu(QMenu *, const QStringList &paths);
     void showError(const QString &error);
     void stopAnimation();

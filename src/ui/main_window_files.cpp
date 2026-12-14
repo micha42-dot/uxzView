@@ -12,6 +12,7 @@
 #include "core/jpegli_encoder.h"
 #include "worker_wait.h"
 #include <QElapsedTimer>
+#include <QLockFile>
 #include <QScreen>
 #include "file_navigation.h"
 #include <QScopeGuard>
@@ -20,6 +21,103 @@
 #include <QtWidgets>
 namespace ix {
 namespace {
+// A portable profile can be locked by another instance. QSettings::sync()
+// then holds Qt's shared settings mutex while waiting, so even unrelated GUI
+// reads can freeze. Serialize the small updates across windows, separately
+// from image I/O, and retry a busy profile without holding a thread or lock.
+class FilePreferences final : public QObject {
+    QThreadPool pool_;
+    QTimer retry_;
+    // Only the single writer thread accesses the pending values.
+    QStringList opened_, saved_;
+    QHash<QByteArray, SaveOptions> options_;
+    std::optional<QPoint> position_;
+
+    static void prepend(QStringList &paths, const QString &path) {
+        paths.removeAll(path);
+        paths.prepend(path);
+        while (paths.size() > 15) paths.removeLast();
+    }
+    static void merge(QSettings &settings, const QString &key, QStringList &paths) {
+        if (paths.isEmpty()) return;
+        const auto previous = settings.value(key).toStringList();
+        auto list = previous;
+        for (auto it = paths.crbegin(); it != paths.crend(); ++it) prepend(list, *it);
+        if (list != previous) settings.setValue(key, list);
+        paths.clear();
+    }
+    void flush() {
+        if (opened_.isEmpty() && saved_.isEmpty() && options_.isEmpty() && !position_) return;
+        QSettings settings;
+#ifdef Q_OS_WIN
+        const bool fileBased = settings.format() == QSettings::IniFormat;
+#else
+        const bool fileBased = true;
+#endif
+        if (fileBased) {
+            const auto path = settings.fileName() + QStringLiteral(".lock");
+            // Let QLockFile handle stale locks. Release the probe before Qt
+            // takes its own lock for the atomic settings update.
+            if (QFileInfo::exists(path)) {
+                QLockFile lock(path);
+                if (!lock.tryLock()) {
+                    QMetaObject::invokeMethod(this, [this] {
+                        if (!retry_.isActive()) retry_.start();
+                    }, Qt::QueuedConnection);
+                    return;
+                }
+            }
+        }
+        if (!opened_.isEmpty()) {
+            const auto key = QStringLiteral("files/directory");
+            const auto directory = QFileInfo(opened_.first()).absolutePath();
+            if (settings.value(key).toString() != directory) settings.setValue(key, directory);
+        }
+        merge(settings, QStringLiteral("files/recent"), opened_);
+        merge(settings, QStringLiteral("files/saved"), saved_);
+        for (const auto &option : std::as_const(options_)) writeSaveOptions(settings, option);
+        options_.clear();
+        if (position_) {
+            settings.setValue(QStringLiteral("save/companionPos"), *position_);
+            position_.reset();
+        }
+    }
+    FilePreferences() : QObject(qApp) {
+        pool_.setMaxThreadCount(1);
+        retry_.setSingleShot(true);
+        retry_.setInterval(250);
+        connect(&retry_, &QTimer::timeout, this, [this] { pool_.start([this] { flush(); }); });
+        connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
+            // A lock may have cleared since the last retry. Drain queued
+            // work while the application and its settings are still alive.
+            retry_.stop();
+            pool_.start([this] { flush(); });
+            pool_.waitForDone();
+        });
+    }
+public:
+    ~FilePreferences() override { pool_.waitForDone(); }
+    static FilePreferences &instance() {
+        Q_ASSERT(QThread::currentThread() == qApp->thread());
+        static QPointer<FilePreferences> writer;
+        if (!writer) writer = new FilePreferences;
+        return *writer;
+    }
+    void opened(const QString &path) {
+        pool_.start([this, path] { prepend(opened_, path); flush(); });
+    }
+    void saved(const QString &path, const std::optional<SaveOptions> &options,
+               const std::optional<QPoint> &position) {
+        if (options) cacheSaveOptions(*options);
+        pool_.start([this, path, options, position] {
+            if (!path.isEmpty()) prepend(saved_, path);
+            if (options) options_.insert(options->format, *options);
+            if (position) position_ = position;
+            flush();
+        });
+    }
+};
+
 void applySource(ImageDocument &document, const ImageFileState &source) {
     document.sourceRevision = source.revision;
     document.sourceModified = source.modified;
@@ -38,6 +136,9 @@ void configureSavePicker(QFileDialog &picker, bool wayland) {
 }
 
 } // namespace
+void MainWindow::rememberOpenedFile(const QString &path) {
+    FilePreferences::instance().opened(path);
+}
 QFileDialog &MainWindow::savePicker() {
     if (!savePicker_) {
         savePicker_ = new QFileDialog(this);
@@ -204,7 +305,13 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
     const bool traceSave = qEnvironmentVariableIntValue("IX_PROFILE_SAVE") != 0;
     QElapsedTimer saveTimer;
     if (traceSave) saveTimer.start();
-    bool rememberOptions = false;
+    QString savedPath;
+    std::optional<SaveOptions> preferences;
+    std::optional<QPoint> companionPosition;
+    const auto remember = qScopeGuard([&] {
+        if (!savedPath.isEmpty() || preferences || companionPosition)
+            FilePreferences::instance().saved(savedPath, preferences, companionPosition);
+    });
     SaveOptionsDialog::TargetOptimization targetOptimization;
     const auto cancelOptimization = qScopeGuard([&] {
         if (targetOptimization.cancel)
@@ -304,16 +411,6 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
                         chooser.selectNameFilter(match->filter());
                     });
         }
-        // No placer event filter and no follow timer: both re-moved the window
-        // while the user was dragging it. Remember a user-moved position for
-        // the next save instead (coalesced: QSettings syncs on flush, not on
-        // every dragged pixel, so dragging stays instant).
-        QPoint pendingCompanionPos;
-        QTimer companionPosTimer;
-        companionPosTimer.setSingleShot(true);
-        companionPosTimer.setInterval(800);
-        connect(&companionPosTimer, &QTimer::timeout, &session,
-                [&] { QSettings().setValue(QStringLiteral("save/companionPos"), pendingCompanionPos); });
         // The companion is shown alongside the chooser when enabled; closing
         // it only hides it for this save, the file dialog keeps running.
         // When the companion is disabled, the stored options apply silently.
@@ -326,10 +423,7 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
         // dialog exists, so the companion is created once, in final form.
         if (companion && !panel) {
             connect(companion, &SaveOptionsDialog::movedByUser, &session,
-                    [&](const QPoint &p) {
-                        pendingCompanionPos = p;
-                        companionPosTimer.start();
-                    });
+                    [&](const QPoint &p) { companionPosition = p; });
             companion->preparePlacement(&chooser, rememberedCompanionPos);
             QPointer<SaveOptionsDialog> guard(companion);
             QPointer<QDialog> chooserGuard(&chooser);
@@ -360,11 +454,6 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
                 targetOptimization = companion->takeTargetOptimization();
             companion->endSession();
         }
-        // Flush a still-pending companion position before the locals die.
-        if (companionPosTimer.isActive()) {
-            companionPosTimer.stop();
-            QSettings().setValue(QStringLiteral("save/companionPos"), pendingCompanionPos);
-        }
         if (!accepted) return false;
         path = target.suggestedPath;
         if (path.isEmpty()) {
@@ -374,7 +463,7 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
         if (saveOptions.format != target.format.id)
             saveOptions = loadSaveOptions(target.format.id);
         else if (companion)
-            rememberOptions = true;
+            preferences = saveOptions;
     }
     const auto format = target.format.id;
     const auto targetPath = QFileInfo(path).absoluteFilePath();
@@ -383,7 +472,7 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
     const bool checkAlpha = (askAlpha || warnLosses) && !alphaWritable(format) && output.pixels.hasAlphaChannel();
     // Directory comparison can resolve filesystem paths, and an opaque AVIF
     // can require a full alpha scan. Keep both off the GUI thread along with
-    // the profile write and target check, with feedback even before encoding.
+    // the target check, with feedback even before encoding.
     struct SavePreflight {
         QString revision;
         bool adopt;
@@ -392,10 +481,8 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
     QProgressDialog progress(IX_TEXT("Bild wird gespeichert …"), IX_TEXT("Abbrechen"), 0, 0, this);
     progress.setWindowModality(Qt::ApplicationModal);
     QFutureWatcher<SavePreflight> preflight;
-    preflight.setFuture(QtConcurrent::run([path, rememberOptions, saveOptions, selection, targetPath,
+    preflight.setFuture(QtConcurrent::run([path, selection, targetPath,
                                            source = document_.path, checkAlpha, pixels = output.pixels] {
-        if (rememberOptions)
-            storeSaveOptions(saveOptions);
         return SavePreflight{QFileInfo::exists(path) ? imageFileKey(path) : QString(),
                              !selection && (source.isEmpty() || QFileInfo(targetPath).dir() == QFileInfo(source).dir()),
                              checkAlpha && imageHasRealTransparency(pixels)};
@@ -447,16 +534,15 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
     const bool targetSize = saveOptions.targetSizeEnabled && saveCapabilities(format).targetSize;
     if (!targetSize)
         saveOptions.autoQuality = -1;
-    const auto encode = saveEncodeOptions(saveOptions);
-    // Losses the user explicitly opted out of (deselected metadata) are not
-    // warned about; the global switch still suppresses everything.
-    const auto losses = warnLosses ? CodecRegistry::exportLosses(output, format, &encode, hasTransparency)
-                                   : QStringList();
-    if (!losses.isEmpty() &&
-        QMessageBox::warning(this, IX_TEXT("Hinweise zum Ausgabeformat"),
-                             losses.join(QStringLiteral("\n\n")) + IX_TEXT("\n\nTrotzdem speichern?"),
-                             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
-        return false;
+    if (warnLosses) {
+        const auto encode = saveEncodeOptions(saveOptions);
+        const auto losses = CodecRegistry::exportLosses(output, format, &encode, hasTransparency);
+        if (!losses.isEmpty() &&
+            QMessageBox::warning(this, IX_TEXT("Hinweise zum Ausgabeformat"),
+                                 losses.join(QStringLiteral("\n\n")) + IX_TEXT("\n\nTrotzdem speichern?"),
+                                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+            return false;
+    }
     // Progress windows stay silent for fast writes. Saving is cancellable: the
     // cancel flag reaches CodecRegistry::save through beforeCommit, so a click
     // discards the staged file instead of publishing a partial export.
@@ -466,16 +552,14 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
     connect(&progress, &QProgressDialog::canceled, &progress, [cancelSave] { cancelSave->store(true); });
     QFutureWatcher<DocumentSaveResult> watcher;
     connect(&watcher, &QFutureWatcherBase::finished, &progress, &QProgressDialog::accept);
-    watcher.setFuture(QtConcurrent::run([=] {
+    watcher.setFuture(QtConcurrent::run([=]() mutable {
         try {
-            auto saved = saveDocument(registry, output, path, targetRevision, saveOptions,
-                                      targetOptimization.future, adopt, *cancelSave);
-            if (saved.error.isEmpty()) {
-                // Destroying QSettings can synchronously flush a portable INI
-                // file. Keep that disk write off the event thread as well.
-                updateRecent(QStringLiteral("saved"), path);
-            }
-            return saved;
+            // The preflight already checked every alpha sample. Avoid a
+            // second full scan of opaque images in the Qt JPEG writer.
+            if (format == "jpeg" && checkAlpha && !hasTransparency && !targetSize && !jpegliEnabled())
+                saveOptions.alphaMode = SaveOptions::AlphaMode::Keep;
+            return saveDocument(registry, output, path, targetRevision, saveOptions,
+                                targetOptimization.future, adopt, *cancelSave);
         } catch (const std::exception &error) {
             return DocumentSaveResult{localized(QString::fromUtf8(error.what())), {}};
         } catch (...) {
@@ -492,6 +576,7 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
         showError(result.error);
         return false;
     }
+    savedPath = path;
     // Exports to another directory keep the active document and folder index.
     if (adopt) {
         const auto updateSource = [&](ImageDocument &document) {

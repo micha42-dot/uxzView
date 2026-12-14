@@ -156,16 +156,15 @@ SaveOptions loadSaveOptions(const QByteArray &format) {
     gOptionsCache.insert(format, options);
     return options;
 }
-void storeSaveOptions(const SaveOptions &options) {
+void cacheSaveOptions(const SaveOptions &options) {
     auto preferences = options;
     preferences.autoQuality = -1;
-    {
-        QMutexLocker lock(&gOptionsCacheMutex);
-        gOptionsCache.insert(options.format, preferences);
-    }
-    QSettings settings;
+    QMutexLocker lock(&gOptionsCacheMutex);
+    gOptionsCache.insert(options.format, preferences);
+}
+void writeSaveOptions(QSettings &settings, const SaveOptions &options) {
     const auto key = QStringLiteral("save/options/") + QString::fromLatin1(options.format);
-    const auto json = preferences.toJson();
+    const auto json = options.toJson(); // autoQuality is never serialized.
     const auto stored = settings.value(key);
     // A fresh profile already inherits these defaults. Saving with them need
     // not acquire the profile's write lock before the image can be encoded.
@@ -173,7 +172,11 @@ void storeSaveOptions(const SaveOptions &options) {
                          : defaultSaveOptions(options.format).toJson() == json)
         return;
     settings.setValue(key, json);
-    settings.sync();
+}
+void storeSaveOptions(const SaveOptions &options) {
+    cacheSaveOptions(options);
+    QSettings settings;
+    writeSaveOptions(settings, options);
 }
 void storeSaveProfiles(const QJsonObject &profiles) {
     gProfilesCache = profiles;

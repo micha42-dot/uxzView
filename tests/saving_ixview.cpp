@@ -25,6 +25,7 @@
 #include <QtConcurrent>
 #include <algorithm>
 #include <cmath>
+#include <thread>
 #ifdef IX_TEST_EXIV2
 #include <exiv2/exiv2.hpp>
 #endif
@@ -53,7 +54,8 @@ class SavingTests : public QObject {
     QTemporaryDir temp_;
     // Exercise the real chooser and confirmation sequence without accepting
     // any overwrite, deletion or unexpected warning.
-    QString dispatchSave(ix::MainWindow &window, const QString &command, const QString &target) {
+    QString dispatchSave(ix::MainWindow &window, const QString &command, const QString &target,
+                         int quality = -1) {
         QTimer driver;
         bool submitted = false;
         QString message;
@@ -71,6 +73,15 @@ class SavingTests : public QObject {
                 const auto filter = picker->nameFilters().filter(type).value(0);
                 picker->selectNameFilter(filter);
                 picker->filterSelected(filter);
+                if (quality >= 0) {
+                    auto *slider = picker->findChild<QSlider *>(QStringLiteral("compressionQuality"));
+                    if (!slider || !slider->isEnabled()) {
+                        message = QStringLiteral("Missing JPEG quality slider");
+                        picker->reject();
+                        return;
+                    }
+                    slider->setValue(quality);
+                }
                 auto *edit = picker->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
                 if (edit) { edit->setCompleter(nullptr); edit->clearFocus(); }
                 picker->selectFile(target);
@@ -147,7 +158,54 @@ class SavingTests : public QObject {
         QCOMPARE(reader.format(), QByteArray("jpeg"));
         QCOMPARE(reader.read().size(), pixels.size());
         QCOMPARE(window.document().path, target);
-        QCOMPARE(QSettings().value(QStringLiteral("files/saved")).toStringList().value(0), target);
+        QTRY_COMPARE(QSettings().value(QStringLiteral("files/saved")).toStringList().value(0), target);
+    }
+    void jpegSliderSavesWhilePortableProfileIsBusy() {
+        QSettings settings;
+        settings.setValue(QStringLiteral("experimental/jpegli"), false);
+        settings.setValue(QStringLiteral("save/companion"), true);
+        settings.sync();
+        const auto previous = ix::loadSaveOptions("jpeg");
+        const auto restore = qScopeGuard([&] { ix::storeSaveOptions(previous); });
+        ix::storeSaveOptions(ix::defaultSaveOptions("jpeg"));
+        const auto input = temp_.filePath(QStringLiteral("slider-source.png"));
+        const auto first = temp_.filePath(QStringLiteral("slider-first.jpg"));
+        const auto second = temp_.filePath(QStringLiteral("slider-second.jpg"));
+        QVERIFY(sample().save(input));
+        ix::MainWindow window;
+        window.show();
+        window.openPath(input);
+        QTRY_VERIFY(!window.isBusy() && window.document().path == input);
+        QTRY_COMPARE(settings.value(QStringLiteral("files/recent")).toStringList().value(0), input);
+
+        const auto lockPath = settings.fileName() + QStringLiteral(".lock");
+        QSemaphore ready, release;
+        std::atomic_bool locked = false, timedOut = false;
+        std::thread holder([&] {
+            QLockFile lock(lockPath);
+            locked = lock.tryLock(1000);
+            ready.release();
+            timedOut = !release.tryAcquire(1, 6000);
+        });
+        const auto unblock = qScopeGuard([&] {
+            if (holder.joinable()) { release.release(); holder.join(); }
+        });
+        ready.acquire();
+        QVERIFY(locked.load());
+        const auto save = QStringLiteral("saveAs");
+        QVERIFY(dispatchSave(window, save, first, 65).isEmpty());
+        QCOMPARE(ix::loadSaveOptions("jpeg").quality, 65);
+        QVERIFY(dispatchSave(window, save, second, 38).isEmpty());
+        QCOMPARE(ix::loadSaveOptions("jpeg").quality, 38);
+        QVERIFY(!QImage(first).isNull() && !QImage(second).isNull());
+        QVERIFY(QFileInfo(second).size() < QFileInfo(first).size());
+        release.release();
+        holder.join();
+        QVERIFY2(!timedOut.load(), "Image export waited for the settings file lock");
+        QTRY_COMPARE(settings.value(QStringLiteral("save/options/jpeg")).toJsonObject()
+                         .value(QStringLiteral("quality")).toInt(), 38);
+        QTRY_COMPARE(settings.value(QStringLiteral("files/saved")).toStringList().mid(0, 2),
+                     QStringList({second, first}));
     }
     void deleteNeverRetargetsNewExport() {
         const auto source = temp_.filePath(QStringLiteral("delete-input.png"));
@@ -627,7 +685,7 @@ class SavingTests : public QObject {
         QCOMPARE(QSettings().value(QStringLiteral("save/format")).toString(),QStringLiteral("jpeg"));
         if (changeQuality) {
             QCOMPARE(ix::loadSaveOptions("jpeg").quality, changedQuality);
-            QCOMPARE(QSettings().value(QStringLiteral("save/options/jpeg")).toJsonObject()
+            QTRY_COMPARE(QSettings().value(QStringLiteral("save/options/jpeg")).toJsonObject()
                          .value(QStringLiteral("quality")).toInt(), changedQuality);
         }
         if(command!=QStringLiteral("saveSelection")) {
