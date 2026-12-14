@@ -2,6 +2,7 @@
 #include "core/file_operations.h"
 #include "core/image_storage.h"
 #include "core/localization.h"
+#include "core/metadata.h"
 #include "core/preview_service.h"
 #include "core/save_formats.h"
 #include "core/save_options.h"
@@ -82,10 +83,24 @@ void MainWindow::startSaveFormatsWarmup() {
 }
 
 void MainWindow::warmSaveUi() {
-    if (saveUiWarmed_ || !isVisible() || activity_.busy() || QApplication::activeModalWidget()) return;
+    if (saveUiWarmed_ || saveUiPending_ || !isVisible() || activity_.busy() || QApplication::activeModalWidget()) return;
     // Building native picker surfaces on the GUI thread can stall playback.
     // Save still creates them on demand, and the next static image retries.
     if (animationPlaying_ && document_.animated) return;
+    startSaveFormatsWarmup();
+    // Building the picker while Qt is loading its JPEG plugin can stall the
+    // event loop. Only speculative UI setup waits for the encoder.
+    if (!jpegWarmup_.isFinished()) {
+        saveUiPending_ = true;
+        auto *ready = new QFutureWatcher<void>(this);
+        connect(ready, &QFutureWatcherBase::finished, this, [this, ready] {
+            ready->deleteLater();
+            saveUiPending_ = false;
+            warmSaveUi();
+        });
+        ready->setFuture(jpegWarmup_);
+        return;
+    }
     saveUiWarmed_ = true;
     const bool trace = qEnvironmentVariableIntValue("IX_PROFILE_SAVE") != 0;
     QElapsedTimer elapsed;
@@ -93,7 +108,6 @@ void MainWindow::warmSaveUi() {
     const auto log = qScopeGuard([&] {
         if (trace) qInfo("ix-save dialog warmup %.3f ms", elapsed.nsecsElapsed() / 1e6);
     });
-    startSaveFormatsWarmup();
     const bool wayland = QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
     if (!wayland && !savePicker_)
         savePicker().ensurePolished();
@@ -489,7 +503,10 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
             document.delayMs = 100;
             document.loopCount = 0;
             document.format = format;
-            document.sourceHasExif = result.writtenMetadata;
+            document.metadata = result.metadata;
+            document.metadataWarning = result.metadataWarning;
+            document.sourceHasExif = result.metadata && (result.metadata->hasExif ||
+                result.metadata->hasIptc || result.metadata->hasXmp);
             applySource(document, result.source);
         };
         updateSource(document_);
@@ -502,13 +519,22 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
         updateStatus();
     }
     if (traceSave) qInfo("ix-save refresh %lld ms", static_cast<long long>(saveTimer.elapsed()));
+    if (targetSize && result.outputBytes > saveOptions.targetBytes)
+        QMessageBox::information(this, IX_TEXT("Speichern"),
+            IX_TEXT("Zielgröße überschritten (%1 statt %2 Byte).").arg(result.outputBytes).arg(saveOptions.targetBytes));
     return true;
 }
 void MainWindow::fileOperation(const QString &op) {
     if (document_.path.isEmpty() || activity_.busy())
         return;
-    if (op == QStringLiteral("delete") && !confirmDiscard())
-        return;
+    if (op == QStringLiteral("delete")) {
+        const auto requestedPath = document_.path;
+        if (!confirmDiscard()) return;
+        if (document_.path != requestedPath) {
+            statusBar()->showMessage(IX_TEXT("Der Speicherort hat sich geändert. Der Löschvorgang wurde abgebrochen."), 6000);
+            return;
+        }
+    }
     activity_.begin(DocumentActivity::Phase::Files);
     refreshState();
     auto release = qScopeGuard([this] {

@@ -3,6 +3,7 @@
 #include <QColor>
 #include <QDialog>
 #include <QMap>
+#include <QVariant>
 class QCheckBox;
 class QLineEdit;
 class QFormLayout;
@@ -22,6 +23,7 @@ class SettingsDialog : public QDialog {
     explicit SettingsDialog(QWidget *parent = nullptr, QString storageHome = {});
     bool hasChanges() const { return changed_; }
     void selectPage(const QString &objectName);
+    void reject() override;
 
   protected:
     void accept() override;
@@ -29,6 +31,11 @@ class SettingsDialog : public QDialog {
 
   private:
     bool changed_ = false;
+    bool saving_ = false;
+    QVariantMap initialValues_;
+    QVariantMap storedValues_;
+    QVariantMap controlValues() const;
+    void rememberNewControls();
     void setupSearch(QLineEdit *search, QListWidget *results);
     void configureControls(QWidget *root);
     void buildFullscreenPage(QFormLayout *form);

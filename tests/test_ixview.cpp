@@ -20,6 +20,7 @@
 #include <QPaintEvent>
 #include <QScopeGuard>
 #include <QSemaphore>
+#include <QLockFile>
 #include <QtConcurrent>
 #include "core/plugin_store.h"
 #include "core/preview_service.h"
@@ -881,6 +882,15 @@ class IxTests : public QObject {
         auto *toolbar = window.findChild<QToolBar *>(QStringLiteral("mainToolbar"));
         auto *spacer = window.findChild<QWidget *>(QStringLiteral("actionSearchSpacer"));
         QVERIFY(search);
+        const auto *model = search->completer()->model();
+        for (const auto &name : {QStringLiteral("languageSettings"), QStringLiteral("performanceSettings")}) {
+            auto *action = window.findChild<QAction *>(name);
+            QVERIFY(action);
+            int matches = 0;
+            for (int row = 0; row < model->rowCount(); ++row)
+                if (model->index(row, 0).data(Qt::UserRole).value<QObject *>() == action) ++matches;
+            QCOMPARE(matches, 1);
+        }
         QVERIFY(toolbar);
         QVERIFY(spacer);
         for (int width : {980, 1280}) {
@@ -1469,11 +1479,57 @@ class IxTests : public QObject {
         QVERIFY(!window.findChild<QAction *>(QStringLiteral("undo"))->isEnabled());
         QVERIFY(!window.findChild<QAction *>(QStringLiteral("previousPage"))->isVisible());
     }
+    void settingsPreserveUneditedConcurrentValues() {
+        const auto key = QStringLiteral("navigation/askToSave");
+        QSettings settings;
+        const auto old = settings.value(key);
+        const auto restore = qScopeGuard([&] {
+            if (old.isValid()) settings.setValue(key, old);
+            else settings.remove(key);
+        });
+        settings.setValue(key, false);
+        ix::SettingsDialog dialog;
+        QSettings().setValue(key, true);
+        dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+        QCOMPARE(dialog.result(), int(QDialog::Accepted));
+        QVERIFY(settings.value(key).toBool());
+        QVERIFY(!dialog.hasChanges());
+    }
+    void settingsStayResponsiveUnderProfileLock() {
+        QSettings settings;
+        const auto key = QStringLiteral("navigation/askToSave");
+        const auto old = settings.value(key);
+        const auto restore = qScopeGuard([&] {
+            if (old.isValid()) settings.setValue(key, old);
+            else settings.remove(key);
+        });
+        settings.sync();
+        ix::SettingsDialog dialog;
+        dialog.show();
+        auto *ask = dialog.findChild<QCheckBox *>(key);
+        QVERIFY(ask);
+        ask->toggle();
+        QLockFile lock(settings.fileName() + QStringLiteral(".lock"));
+        QVERIFY(lock.tryLock());
+        bool released = false;
+        QTimer release;
+        release.setSingleShot(true);
+        connect(&release, &QTimer::timeout, &dialog, [&] {
+            lock.unlock();
+            released = true;
+        });
+        release.start(100);
+        dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+        QVERIFY(released);
+        QCOMPARE(dialog.result(), int(QDialog::Accepted));
+        QCOMPARE(settings.value(key).toBool(), ask->isChecked());
+    }
     void settingsSearchAndPerformanceProfiles() {
         const auto key = QStringLiteral("performance/imageCacheMiB");
         const auto previous = QSettings().value(key);
         ix::SettingsDialog dialog;
         dialog.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&dialog));
         auto *search = dialog.findChild<QLineEdit *>(QStringLiteral("settingsSearch"));
         auto *matches = dialog.findChild<QListWidget *>(QStringLiteral("settingsMatches"));
         auto *pages = dialog.findChild<QStackedWidget *>(QStringLiteral("settingsPages"));
@@ -1488,6 +1544,35 @@ class IxTests : public QObject {
         QCOMPARE(matches->count(), 1);
         QTest::keyClick(search, Qt::Key_Return);
         QCOMPARE(pages->currentWidget()->objectName(), QStringLiteral("section/fullscreen"));
+        QTRY_COMPARE(dialog.focusWidget(), dialog.findChild<QWidget *>(QStringLiteral("fullscreen/hideCursor")));
+        // Check the lazy page both before and after the editor is built.
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            const auto fieldName = QStringLiteral("crop/customRatios");
+            search->setFocus();
+            search->setText(fieldName);
+            QCOMPARE(matches->count(), 1);
+            QTest::keyClick(search, Qt::Key_Return);
+            auto *field = dialog.findChild<QWidget *>(fieldName);
+            QVERIFY(field);
+            QTRY_VERIFY(field->isVisible());
+            QTRY_COMPARE(dialog.focusWidget(), field);
+        }
+        search->setFocus();
+        search->setText(IX_TEXT("Speichersparend"));
+        QVERIFY(matches->currentItem());
+        QTest::keyClick(search, Qt::Key_Return);
+        auto *preset = dialog.findChild<QComboBox *>(QStringLiteral("performanceProfile"));
+        QVERIFY(preset);
+        QTRY_COMPARE(dialog.focusWidget(), static_cast<QWidget *>(preset));
+        auto *theme = dialog.findChild<QComboBox *>(QStringLiteral("ui/theme"));
+        QVERIFY(theme);
+        const auto selection = theme->currentData();
+        search->setFocus();
+        search->setText(IX_TEXT("Dunkel"));
+        QVERIFY(matches->currentItem());
+        QTest::keyClick(search, Qt::Key_Return);
+        QTRY_COMPARE(dialog.focusWidget(), static_cast<QWidget *>(theme));
+        QCOMPARE(theme->currentData(), selection);
         auto *imageCache = dialog.findChild<QSpinBox *>(key);
         QVERIFY(imageCache);
         search->setText(key);

@@ -15,6 +15,7 @@
 #include <QBuffer>
 #include <QColorSpace>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QDebug>
@@ -354,7 +355,10 @@ QList<QByteArray> installedWriters() {
         })) return {};
         writers.append(key);
     }
-    if (writers.contains("jpeg") && writers.contains("png")) return writers;
+    // Detect a truncated or edited list even if the plugin inventory matches.
+    const auto digest = QCryptographicHash::hash(writers.join('\n'), QCryptographicHash::Sha256).toHex();
+    if (cache.value(QStringLiteral("writersSha256")).toString().toLatin1() == digest &&
+        writers.contains("jpeg") && writers.contains("png")) return writers;
 #endif
     return {};
 }
@@ -454,7 +458,13 @@ QString CodecRegistry::saveWithOptions(const ImageDocument &document, const QStr
     if (current != authorized)
         return changedTarget();
     return writeAtomically(path, !authorized.isEmpty(),
-        [&](QIODevice &file) { return encodeImage(document, file, format, encode); }, [&] {
+        [&](QIODevice &file) {
+            const auto error = encodeImage(document, file, format, encode);
+            if (!error.isEmpty()) return error;
+            if (encode.maximumBytes > 0 && file.size() > encode.maximumBytes)
+                return IX_TEXT("Größenlimit überschritten. Datei wurde nicht gespeichert.");
+            return QString();
+        }, [&] {
             if (beforeCommit) {
                 const auto error = beforeCommit();
                 if (!error.isEmpty()) return error;

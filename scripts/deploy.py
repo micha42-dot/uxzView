@@ -1,4 +1,4 @@
-import argparse, pathlib, struct, shutil, os, json, subprocess
+import argparse, pathlib, struct, shutil, os, json, subprocess, hashlib
 from build_heif import build as build_heif
 from build_avif import build as build_avif
 from build_exiv2 import build as build_exiv2
@@ -115,6 +115,7 @@ writers = json.loads(probe.stdout)
 if not {'jpeg', 'png'}.issubset(writers['writers']):
     raise SystemExit('Missing standard image writers in the deployed runtime')
 writers['plugins'] = {p.name: p.stat().st_size for p in sorted((binary/'imageformats').glob('*.dll'))}
+writers['writersSha256'] = hashlib.sha256('\n'.join(writers['writers']).encode('ascii')).hexdigest()
 (binary/'image-writers.json').write_text(json.dumps(writers, indent=2) + '\n', encoding='utf-8')
 print(f'Portable app: {dest}; {len(seen)} PE modules, all imports resolved.')
 

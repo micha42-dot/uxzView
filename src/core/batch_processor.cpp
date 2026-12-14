@@ -6,6 +6,7 @@
 #include "file_revision.h"
 #include "save_formats.h"
 #include "save_options.h"
+#include "localization.h"
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -148,16 +149,28 @@ QList<BatchEntry> BatchProcessor::run(const BatchOptions &o, const std::atomic_b
                                     quality = *optimized.quality;
                                 }
                             }
-                            if (e.error.isEmpty())
-                                e.error = registry->save(image.document, e.output, format, quality,
-                                                         o.allowLoss, QString(), [&] {
-                                                             if (cancel.load())
-                                                                 return QStringLiteral("Abgebrochen.");
-                                                             if (sourceRevision != imageFileKey(e.input))
-                                                                 return QStringLiteral(
-                                                                     "Quelle wurde während der Verarbeitung verändert.");
-                                                             return QString();
-                                                         });
+                            if (e.error.isEmpty()) {
+                                const auto verify = [&] {
+                                    if (cancel.load()) return QStringLiteral("Abgebrochen.");
+                                    if (sourceRevision != imageFileKey(e.input))
+                                        return QStringLiteral("Quelle wurde während der Verarbeitung verändert.");
+                                    return QString();
+                                };
+                                if (optimizeSize) {
+                                    CodecRegistry::EncodeOptions encode;
+                                    encode.quality = quality;
+                                    encode.maximumBytes = o.strictTargetSize ? o.targetBytes : 0;
+                                    e.error = registry->saveWithOptions(image.document, e.output, format,
+                                                                        encode, o.allowLoss, QString(), verify);
+                                    const auto bytes = e.error.isEmpty() ? QFileInfo(e.output).size() : 0;
+                                    if (bytes > o.targetBytes)
+                                        e.warning = IX_TEXT("Zielgröße überschritten (%1 statt %2 Byte).")
+                                                        .arg(bytes).arg(o.targetBytes);
+                                } else {
+                                    e.error = registry->save(image.document, e.output, format, quality,
+                                                             o.allowLoss, QString(), verify);
+                                }
+                            }
                         } else if (cancel.load())
                             e.error = QStringLiteral("Abgebrochen.");
                     }

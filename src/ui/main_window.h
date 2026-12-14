@@ -75,6 +75,7 @@ class MainWindow : public QMainWindow {
     QString saveOptionsLanguage_;
     QFuture<void> saveFormatsWarmup_;
     QFuture<void> jpegWarmup_;
+    bool saveUiPending_ = false;
     bool saveFormatsWarmupStarted_ = false;
     bool saveUiWarmed_ = false;
     ImageDocument document_;

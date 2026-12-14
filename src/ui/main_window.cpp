@@ -289,7 +289,11 @@ MainWindow::MainWindow(QWidget *p, QString cacheRoot)
     connect(&directoryWatcher_, &QFileSystemWatcher::directoryChanged, this,
             [this] { directoryDebounce_.start(); });
     connect(&directoryDebounce_, &QTimer::timeout, this, [this] { refreshFiles(true); });
-    connect(directoryIndex_, &DirectoryIndexService::failed, this, &MainWindow::showError);
+    connect(directoryIndex_, &DirectoryIndexService::failed, this, [this](const QString &error) {
+        pendingNavigation_ = 0;
+        indexReady_ = true;
+        showError(error);
+    });
     connect(directoryIndex_, &DirectoryIndexService::ready, this, [this](DirectorySnapshot snapshot) {
         QString current =
             !watchedFolder_.isEmpty() ? watchedFolder_ : QFileInfo(document_.path).absolutePath();
@@ -871,6 +875,8 @@ void MainWindow::buildExtraFeatures() {
             QList<QAction *> commands;
             for (auto *action : actions_)
                 commands.append(action);
+            for (const auto &name : {QStringLiteral("languageSettings"), QStringLiteral("performanceSettings")})
+                if (auto *action = findChild<QAction *>(name)) commands.append(action);
             auto *spacer = new QWidget(toolbar_);
             spacer->setObjectName(QStringLiteral("actionSearchSpacer"));
             spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -2037,14 +2043,18 @@ void MainWindow::dispatch(const QString &cmd) {
             dialog.selectPage(QStringLiteral("performance/imageCacheMiB"));
         else
             dialog.selectPage(before.value(QStringLiteral("ui/lastSettingsPage")).toString());
-        if (dialog.exec() == QDialog::Accepted && dialog.hasChanges()) {
+        if (dialog.exec() == QDialog::Accepted) {
             const QSettings after;
             const auto language = after.value(QStringLiteral("ui/language"), uiLanguage()).toString();
-            if (language != uiLanguage()) applyInterfaceLanguage(language);
-            if (isFullScreen() && fullscreenFitBefore != ImageView::fullscreenFit()) view_->setFit(ImageView::fullscreenFit());
             const auto requestedFit = after.value(QStringLiteral("view/fit"), int(ImageView::Fit::LargeOnly)).toInt();
             const auto currentWindowFit = isFullScreen() ? windowBrowsingFit_ : view_->browsingFit();
-            applySettings(fit != requestedFit || int(currentWindowFit) != requestedFit);
+            // An unchanged dialog can still confirm a newer choice from another window.
+            const bool updateFit = fit != requestedFit || int(currentWindowFit) != requestedFit;
+            const bool updateFullscreenFit = isFullScreen() && fullscreenFitBefore != ImageView::fullscreenFit();
+            if (!dialog.hasChanges() && !updateFit && !updateFullscreenFit && language == uiLanguage()) return;
+            if (language != uiLanguage()) applyInterfaceLanguage(language);
+            if (updateFullscreenFit) view_->setFit(ImageView::fullscreenFit());
+            applySettings(updateFit);
             if (sort != after.value(QStringLiteral("navigation/sort"), 0).toInt() ||
                 reverse != after.value(QStringLiteral("navigation/reverse"), false).toBool() ||
                 unreadable != unreadableFiles_)
@@ -2196,7 +2206,6 @@ void MainWindow::dispatch(const QString &cmd) {
     if (cmd == QStringLiteral("refresh")) {
         ImageLoadCache::clear();
         refreshFiles(true);
-        refreshFiles();
         // The black state of a removed file has nothing to re-read.
         if (!document_.path.isEmpty() && !isRemovalPlaceholder())
             openPath(document_.path);
@@ -2272,16 +2281,14 @@ void MainWindow::dispatch(const QString &cmd) {
         const auto expectedSource = document_.sourceRevision.isEmpty() ? imageFileKey(source) : document_.sourceRevision;
         const auto expectedTarget = QFileInfo::exists(target) ? imageFileKey(target) : QString();
         auto registry = registry_;
-        bool manage = colorManage_;
+        const bool manage = colorManage_, sharp = displaySharpen_;
         beginWork(
             [=] {
                 auto error = transformJpeg(source, target, transform, crop, expectedTarget, expectedSource);
                 if (!error.isEmpty())
                     return WorkResult{{}, {}, error};
-                auto r = registry.read(target);
-                if (!r.ok())
-                    return WorkResult{{}, {}, r.error};
-                return WorkResult{r.document, displayImage(r.document.pixels, manage, false), {}};
+                auto result = loadImage(registry, {target, 0, manage, sharp});
+                return WorkResult{std::move(result.document), std::move(result.display), std::move(result.error)};
             },
             WorkMode::Load);
         return;
@@ -2689,6 +2696,9 @@ void MainWindow::dispatch(const QString &cmd) {
         if (!watchedFolder_.isEmpty()) {
             hotfolder_.removePath(watchedFolder_);
             watchedFolder_.clear();
+            pendingNavigation_ = 0;
+            directoryDebounce_.stop();
+            refreshFiles(true);
         } else {
             const auto directory = QFileInfo(document_.path).absolutePath();
             if (hotfolder_.addPath(directory))

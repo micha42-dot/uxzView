@@ -58,6 +58,7 @@ class CodecRegistry {
         // the flag is persisted for the upcoming tag-normalization step and
         // currently guards no additional transform to avoid double rotation.
         bool fixOrientation = true;
+        qint64 maximumBytes = 0; // Optional hard limit including embedded metadata.
     };
     // Nullopt captures the destination at entry. An empty expected revision
     // requires absence; a supplied revision spans an earlier UI confirmation.

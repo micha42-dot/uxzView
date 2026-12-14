@@ -19,6 +19,7 @@ struct BatchOptions {
     bool renameOnly = false;
     QSize resizeTo;
     bool allowLoss = false;
+    bool strictTargetSize = false;
 };
 struct BatchEntry {
     QString input, output, error;

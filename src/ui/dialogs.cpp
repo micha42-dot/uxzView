@@ -810,6 +810,9 @@ BatchFileChanges batchDialog(QWidget *p, const QStringList &initial) {
     quality->setObjectName(QStringLiteral("batchQuality"));
     auto *targetKb = integer(f, IX_TEXT("Zieldateigröße (KB, 0 = aus):"), 0, 0, 2048000);
     targetKb->setObjectName(QStringLiteral("batchTargetKb"));
+    auto *strictTarget = new QCheckBox(IX_TEXT("Als feste Obergrenze verwenden"));
+    strictTarget->setObjectName(QStringLiteral("batchStrictTarget"));
+    f->addRow(strictTarget);
     auto *pattern = new QLineEdit(QStringLiteral("{name}_####"));
     f->addRow(IX_TEXT("Name ({name}, ####):"), pattern);
     auto *output = new QLineEdit;
@@ -831,6 +834,7 @@ BatchFileChanges batchDialog(QWidget *p, const QStringList &initial) {
             control->setEnabled(converting);
         const bool targetSize = converting && saveCapabilities(format->currentData().toByteArray()).targetSize;
         targetKb->setEnabled(targetSize);
+        strictTarget->setEnabled(targetSize && targetKb->value() > 0);
         quality->setEnabled(converting && (!targetSize || targetKb->value() == 0));
     };
     QObject::connect(mode, &QComboBox::currentIndexChanged, &d, [updateMode](int) { updateMode(); });
@@ -873,6 +877,7 @@ BatchFileChanges batchDialog(QWidget *p, const QStringList &initial) {
         o.allowLoss = loss->isChecked();
         o.quality = quality->value();
         o.targetBytes = targetKb->isEnabled() ? qint64(targetKb->value()) * 1024 : 0;
+        o.strictTargetSize = strictTarget->isEnabled() && strictTarget->isChecked();
         o.resizeTo = {width->value(), height->value()};
         cancellation->store(false);
         running = true;

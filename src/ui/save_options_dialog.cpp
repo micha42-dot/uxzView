@@ -247,6 +247,9 @@ SaveOptionsDialog::SaveOptionsDialog(const CodecRegistry &registry, QWidget *own
     targetInputs->addWidget(targetUnit_);
     targetFieldsLayout_->addLayout(targetInputs, 1);
     targetLayout->addWidget(targetTop);
+    strictTarget_ = new QCheckBox(IX_TEXT("Als feste Obergrenze verwenden"), targetRow_);
+    strictTarget_->setObjectName(QStringLiteral("compressionStrictTarget"));
+    targetLayout->addWidget(strictTarget_);
     targetResult_ = new QLabel(this);
     targetResult_->setWordWrap(true);
     targetResult_->setObjectName(QStringLiteral("compressionTargetResult"));
@@ -274,6 +277,11 @@ SaveOptionsDialog::SaveOptionsDialog(const CodecRegistry &registry, QWidget *own
     connect(optimizeTimer_, &QTimer::timeout, this, &SaveOptionsDialog::runTargetOptimization);
     connect(&targetWatcher_, &QFutureWatcherBase::finished, this, &SaveOptionsDialog::targetOptimizationFinished);
     connect(targetEnabled_, &QCheckBox::toggled, this, [this] { collect(); });
+    connect(strictTarget_, &QCheckBox::toggled, this, [this](bool on) {
+        if (rebuilding_) return;
+        options_.strictTargetSize = on;
+        emit optionsChanged(options_);
+    });
     connect(targetValue_, &QDoubleSpinBox::valueChanged, this, [this] { collect(true); });
     connect(targetUnit_, &QComboBox::currentIndexChanged, this, [this] { collect(true); });
     rowsLayout->addSpacing(6);
@@ -571,6 +579,8 @@ void SaveOptionsDialog::rebuild() {
     targetUnit_->setCurrentIndex(targetUnit_->findData(kb ? 1024 : 1024 * 1024));
     targetValue_->setValue(double(options_.targetBytes) / (kb ? 1024.0 : 1024.0 * 1024.0));
     targetEnabled_->setChecked(options_.targetSizeEnabled);
+    strictTarget_->setChecked(options_.strictTargetSize);
+    strictTarget_->setEnabled(options_.targetSizeEnabled);
     qualityRow_->setVisible(caps_.quality);
     jpegRow_->setVisible(caps_.progressive || caps_.subsampling);
     progressive_->setVisible(caps_.progressive);
@@ -638,6 +648,7 @@ void SaveOptionsDialog::collect(bool targetSizeEdited) {
     options_.keepXmp = keepXmp_->isChecked();
     options_.keepIcc = keepIcc_->isChecked();
     options_.targetSizeEnabled = targetEnabled_->isChecked();
+    strictTarget_->setEnabled(options_.targetSizeEnabled);
     if (targetSizeEdited)
         options_.targetBytes = qRound64(targetValue_->value() * targetUnit_->currentData().toInt());
     qualitySlider_->setEnabled(!options_.targetSizeEnabled || !caps_.targetSize);

@@ -51,6 +51,36 @@ double error(const QImage &a,const QImage &b) {
 class SavingTests : public QObject {
     Q_OBJECT
     QTemporaryDir temp_;
+    // Exercise the real chooser and confirmation sequence without accepting
+    // any overwrite, deletion or unexpected warning.
+    QString dispatchSave(ix::MainWindow &window, const QString &command, const QString &target) {
+        QTimer driver;
+        bool submitted = false;
+        QString message;
+        connect(&driver, &QTimer::timeout, &window, [&] {
+            auto *modal = QApplication::activeModalWidget();
+            if (auto *box = qobject_cast<QMessageBox *>(modal)) {
+                if (auto *save = box->button(QMessageBox::Save)) save->click();
+                else { message = box->text(); box->reject(); }
+            } else if (auto *input = qobject_cast<QInputDialog *>(modal)) {
+                input->accept();
+            } else if (auto *picker = qobject_cast<QFileDialog *>(modal)) {
+                if (submitted) { picker->reject(); return; }
+                submitted = true;
+                const auto type = target.endsWith(QStringLiteral(".png")) ? QStringLiteral("PNG") : QStringLiteral("JPEG");
+                const auto filter = picker->nameFilters().filter(type).value(0);
+                picker->selectNameFilter(filter);
+                picker->filterSelected(filter);
+                auto *edit = picker->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+                if (edit) { edit->setCompleter(nullptr); edit->clearFocus(); }
+                picker->selectFile(target);
+                QMetaObject::invokeMethod(picker, "accept", Qt::QueuedConnection);
+            }
+        });
+        driver.start(20);
+        window.dispatch(command);
+        return message;
+    }
   private slots:
     void initTestCase() {
         QVERIFY(temp_.isValid());
@@ -73,53 +103,6 @@ class SavingTests : public QObject {
         // writeJpegli). The experimental encoder is off by default, so opt in
         // explicitly here; the default-off behaviour has its own test.
         QSettings().setValue(QStringLiteral("experimental/jpegli"),true);
-    }
-    void localSaveProbe() {
-        QSettings().setValue(QStringLiteral("experimental/jpegli"), false);
-        const auto source = temp_.filePath(QStringLiteral("probe~mv2.avif"));
-        QVERIFY(QFile::copy(qEnvironmentVariable("IX_LOCAL_INPUT"), source));
-        ix::MainWindow window;
-        window.show();
-        window.openPath(source);
-        QTRY_VERIFY(!window.isBusy() && window.document().path == source);
-        const auto &doc = window.document();
-        qInfo() << doc.format << doc.pixels.size() << doc.pixels.format() << ix::imageHasRealTransparency(doc.pixels);
-        const auto target = temp_.filePath(QStringLiteral("probe~mv2.jpg"));
-        QTimer driver;
-        QElapsedTimer elapsed;
-        elapsed.start();
-        bool seen = false;
-        connect(&driver,&QTimer::timeout,&window,[&] {
-            auto *modal = QApplication::activeModalWidget();
-            if (elapsed.elapsed() > 20000) {
-                if(auto *d=qobject_cast<QDialog *>(modal)) d->reject();
-                return;
-            }
-            if (auto *picker = qobject_cast<QFileDialog *>(modal); picker && !seen) {
-                seen = true;
-                qInfo() << "picker" << elapsed.elapsed() << picker->selectedNameFilter() << picker->selectedFiles();
-                const auto filter = picker->nameFilters().filter(QStringLiteral("JPEG")).value(0);
-                picker->selectNameFilter(filter);
-                picker->filterSelected(filter);
-                qInfo() << "filter changed" << elapsed.elapsed() << picker->selectedFiles();
-                auto *editor=picker->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
-                editor->setCompleter(nullptr);
-                editor->clearFocus();
-                picker->selectFile(target);
-                QTimer::singleShot(2000, picker, [&elapsed, picker] {
-                    elapsed.restart();
-                    QMetaObject::invokeMethod(picker,"accept",Qt::QueuedConnection);
-                });
-            } else if (auto *box = qobject_cast<QMessageBox *>(modal)) {
-                qInfo() << "message" << elapsed.elapsed() << box->text();
-                box->done(QMessageBox::Yes);
-            }
-        });
-        driver.start(10);
-        window.dispatch(QStringLiteral("saveAs"));
-        driver.stop();
-        qInfo() << "after accept" << elapsed.elapsed() << QFileInfo(target).size();
-        QCOMPARE(QImageReader(target).size(), QSize(1280,549));
     }
     void saveAsAvifToJpeg() {
         if (!ix::CodecRegistry::canWrite("avif")) QSKIP("AVIF writer unavailable");
@@ -165,6 +148,142 @@ class SavingTests : public QObject {
         QCOMPARE(reader.read().size(), pixels.size());
         QCOMPARE(window.document().path, target);
         QCOMPARE(QSettings().value(QStringLiteral("files/saved")).toStringList().value(0), target);
+    }
+    void deleteNeverRetargetsNewExport() {
+        const auto source = temp_.filePath(QStringLiteral("delete-input.png"));
+        const auto copy = temp_.filePath(QStringLiteral("delete-copy.jpg"));
+        QVERIFY(sample().save(source));
+        const auto original = contents(source);
+        QSettings().setValue(QStringLiteral("navigation/askToSave"), true);
+        QSettings().setValue(QStringLiteral("save/preferOriginal"), false);
+        QSettings().setValue(QStringLiteral("save/format"), QStringLiteral("jpeg"));
+        ix::MainWindow window;
+        window.show();
+        window.openPath(source);
+        QTRY_COMPARE(window.document().path, source);
+        window.dispatch(QStringLiteral("grayscale"));
+        QTRY_VERIFY(!window.isBusy() && window.document().modified);
+        const auto message = dispatchSave(window, QStringLiteral("delete"), copy);
+        QVERIFY2(message.isEmpty(), qPrintable(message));
+        QCOMPARE(window.document().path, copy);
+        QCOMPARE(contents(source), original);
+        QVERIFY(!QImage(copy).isNull());
+    }
+    void losslessRotationRetainsConflictWarning() {
+        const auto source = temp_.filePath(QStringLiteral("rotate-input.jpg"));
+        const auto copy = temp_.filePath(QStringLiteral("rotate-output.jpg"));
+        QVERIFY(sample().scaled(256,192).save(source));
+        ix::MainWindow window;
+        window.show();
+        window.openPath(source);
+        QTRY_COMPARE(window.document().path, source);
+        const auto message = dispatchSave(window, QStringLiteral("jpegTransform"), copy);
+        QVERIFY2(message.isEmpty(), qPrintable(message));
+        QTRY_VERIFY(!window.isBusy() && window.document().path == copy);
+        QVERIFY(!window.document().sourceRevision.isEmpty());
+        QCOMPARE(window.document().sourceRevision, ix::imageFileKey(copy));
+        QVERIFY(sample().scaled(48,48).save(copy));
+        window.dispatch(QStringLiteral("grayscale"));
+        QTRY_VERIFY(!window.isBusy() && window.document().modified);
+        const auto warning = dispatchSave(window, QStringLiteral("save"), copy);
+        QVERIFY2(warning.contains(QStringLiteral("seit dem Öffnen")), qPrintable(warning));
+        QCOMPARE(QImageReader(copy).size(), QSize(48,48));
+    }
+    void adoptedMetadataRemainsFilteredAfterUndo() {
+#ifdef IX_TEST_EXIV2
+        const auto source = temp_.filePath(QStringLiteral("private.jpg"));
+        const auto clean = temp_.filePath(QStringLiteral("public.jpg"));
+        const auto next = temp_.filePath(QStringLiteral("public.png"));
+        QVERIFY(sample().save(source));
+        {
+            auto file = Exiv2::ImageFactory::open(source.toStdString());
+            file->readMetadata();
+            file->exifData()["Exif.Image.Artist"] = "Private Artist";
+            file->iptcData()["Iptc.Application2.Caption"] = "Private Caption";
+            file->xmpData()["Xmp.dc.description"] = "Private Description";
+            file->writeMetadata();
+        }
+        const auto old = ix::loadSaveOptions("jpeg");
+        const auto restore = qScopeGuard([&] { ix::storeSaveOptions(old); });
+        auto masked = ix::defaultSaveOptions("jpeg");
+        masked.keepExif = masked.keepIptc = masked.keepXmp = false;
+        ix::storeSaveOptions(masked);
+        ix::MainWindow window;
+        window.show();
+        window.openPath(source);
+        QTRY_COMPARE(window.document().path, source);
+        const auto original = window.document().metadata;
+        QVERIFY(original && original->hasExif && original->hasIptc && original->hasXmp);
+        window.dispatch(QStringLiteral("grayscale"));
+        QTRY_VERIFY(!window.isBusy() && window.document().modified);
+        QVERIFY(dispatchSave(window, QStringLiteral("saveAs"), clean).isEmpty());
+        QCOMPARE(window.document().path, clean);
+        QVERIFY(!window.document().metadata);
+        window.dispatch(QStringLiteral("undo"));
+        QTRY_VERIFY(!window.isBusy() && window.document().modified);
+        QVERIFY(!window.document().metadata);
+        QVERIFY(dispatchSave(window, QStringLiteral("saveAs"), next).isEmpty());
+        QCOMPARE(window.document().path, next);
+        for (const auto &path : {clean, next}) {
+            QString warning;
+            const auto meta = ix::readMetadata(path, warning);
+            QVERIFY2(warning.isEmpty(), qPrintable(warning));
+            QVERIFY(!meta || (!meta->tags.contains(QStringLiteral("Exif.Image.Artist")) &&
+                              !meta->hasIptc && !meta->hasXmp));
+        }
+#else
+        QSKIP("Optional Exiv2 backend is absent.");
+#endif
+    }
+    void strictSizeProtectsNewAndExistingTargets() {
+        ix::ImageDocument document;
+        document.pixels = sample().scaled(512, 512);
+        const auto path = temp_.filePath(QStringLiteral("limit.jpg"));
+        ix::CodecRegistry registry;
+        std::atomic_bool cancel{false};
+        auto options = ix::defaultSaveOptions("jpeg");
+        options.targetSizeEnabled = options.strictTargetSize = true;
+        options.targetBytes = 1024;
+        QVERIFY(ix::SaveOptions::fromJson(options.toJson()).strictTargetSize);
+        const auto save = [&] {
+            return ix::saveDocument(registry, document, path, QFileInfo::exists(path) ? ix::imageFileKey(path) : QString(),
+                                    options, {}, true, cancel);
+        };
+        QVERIFY(!save().error.isEmpty());
+        QVERIFY(!QFileInfo::exists(path));
+        QVERIFY(sample().save(path));
+        const auto original = contents(path);
+        QVERIFY(!save().error.isEmpty());
+        QCOMPARE(contents(path), original);
+        options.strictTargetSize = false;
+        auto result = save();
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QVERIFY(result.outputBytes > options.targetBytes);
+        options.strictTargetSize = true;
+        options.targetBytes = 1024 * 1024;
+        QVERIFY(save().error.isEmpty());
+    }
+    void batchReportsUnreachableTarget() {
+        const auto input = temp_.filePath(QStringLiteral("batch-limit.png"));
+        QVERIFY(sample().scaled(512,512).save(input));
+        ix::BatchOptions batch;
+        batch.inputs = {input};
+        batch.format = "jpeg";
+        batch.outputDirectory = temp_.path();
+        batch.targetBytes = 1024;
+        batch.allowLoss = true;
+        batch.strictTargetSize = true;
+        std::atomic_bool cancel{false};
+        const auto strict = ix::BatchProcessor::run(batch, cancel);
+        QCOMPARE(strict.size(), 1);
+        QVERIFY(!strict.front().error.isEmpty());
+        QVERIFY(!QFileInfo::exists(strict.front().output));
+        batch.strictTargetSize = false;
+        const auto best = ix::BatchProcessor::run(batch, cancel);
+        QCOMPARE(best.size(), 1);
+        QVERIFY2(best.front().error.isEmpty(), qPrintable(best.front().error));
+        QVERIFY(!best.front().warning.isEmpty());
+        QVERIFY(QFileInfo(best.front().output).size() > batch.targetBytes);
     }
     void centralJpegIsJpegliAndPreservesProperties() {
         ix::ImageDocument document; document.pixels=sample();

@@ -599,6 +599,25 @@ class WorkflowTests : public QObject {
         QFETCH(QStringList, files); QFETCH(int, index); QFETCH(QString, source); QFETCH(QString, expected);
         QCOMPARE(ix::previousPathAfterRemoval(files, index, source), expected);
     }
+    void disablingHotfolderReindexesActiveDirectory() {
+        const auto watched = photo(QStringLiteral("watch-a/1.png"), Qt::red);
+        const auto first = photo(QStringLiteral("watch-b/1.png"), Qt::green);
+        const auto second = photo(QStringLiteral("watch-b/2.png"), Qt::blue);
+        QVERIFY(!watched.isEmpty() && !first.isEmpty() && !second.isEmpty());
+        ix::MainWindow window;
+        auto *service = window.findChild<ix::DirectoryIndexService *>();
+        QVERIFY(service);
+        QSignalSpy ready(service, &ix::DirectoryIndexService::ready);
+        window.openPath(watched);
+        QTRY_VERIFY(!window.isBusy() && !ready.isEmpty());
+        window.dispatch(QStringLiteral("hotfolder"));
+        window.openPath(first);
+        QTRY_VERIFY(!window.isBusy() && window.document().path == first);
+        window.dispatch(QStringLiteral("hotfolder"));
+        // The key arrives before the replacement scan can deliver its result.
+        window.dispatch(QStringLiteral("next"));
+        QTRY_VERIFY(!window.isBusy() && window.document().path == second);
+    }
     void hotfolderPreservesQueuedManualNavigation() {
         const auto first = photo(QStringLiteral("hotfolder-priority/1.png"), Qt::red);
         const auto second = photo(QStringLiteral("hotfolder-priority/2.png"), Qt::green);
@@ -3175,14 +3194,16 @@ class WorkflowTests : public QObject {
         const auto requested = photo(QStringLiteral("classic-cancel/second.png"), Qt::blue);
         const auto neighbor = photo(QStringLiteral("classic-cancel/neighbor.png"), Qt::green);
         ix::MainWindow window;
-        window.show(); window.openPath(original);
-        QTRY_VERIFY(!window.isBusy() && window.document().path == original);
+        // Establish the cached entry before opening the folder can start a
+        // neighbor read under the previous cache budget.
         ix::ImageLoadCache::configure(64, 8);
         const auto resetCache = qScopeGuard([] { ix::ImageLoadCache::clear(); });
         ix::CodecRegistry registry;
         int decodes = 0;
         QVERIFY(ix::ImageLoadCache::read(registry, neighbor, 0, [&] { ++decodes; }).ok());
         const int warmed = decodes;
+        window.show(); window.openPath(original);
+        QTRY_VERIFY(!window.isBusy() && window.document().path == original);
         bool inspected = false;
         QTimer timer;
         connect(&timer, &QTimer::timeout, &window, [&] {

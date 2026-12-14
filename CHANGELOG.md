@@ -1,5 +1,15 @@
 # Änderungen
 
+## 0.6.3
+
+- „Speichern unter“ übernimmt die tatsächlich geschriebenen EXIF-, IPTC- und XMP-Daten. Entfernte Angaben bleiben auch nach „Rückgängig“ aus späteren Exporten heraus.
+- Wechselt beim Speichern vor dem Löschen der Dateipfad, bricht der Viewer den Löschvorgang ab. Nach verlustfreier JPEG-Drehung und Freistellung erkennt er externe Änderungen wieder.
+- Die automatische Vorbereitung des Speicherdialogs beginnt nach der JPEG-Initialisierung. Kurze Windows-Dateisperren werden beim Anlegen einer Datei erneut geprüft. JPEG schlägt die Endung .jpg vor.
+- Einzel- und klassische Stapelkonvertierung melden verfehlte Zielgrößen. „Als feste Obergrenze verwenden“ verhindert das Speichern zu großer Dateien.
+- Nach dem Abschalten des Hotfolders verwendet die Navigation den Ordner des aktuellen Bilds.
+- Die Einstellungssuche findet Auswahlwerte und fokussiert auch nachgeladene Felder. Die Befehlssuche enthält die Direktzugriffe auf Sprache und Leistung.
+- Der Optionsdialog speichert Änderungen im Hintergrund, behält zwischenzeitliche Änderungen an anderen Feldern bei und fragt bei Konflikten nach.
+
 ## 0.6.2
 
 - Einstellungen mit Strg+F durchsuchen und direkt zum gewünschten Feld springen. Das Optionsmenü führt auch direkt zu Sprache, Leistung und Tastenkürzeln.

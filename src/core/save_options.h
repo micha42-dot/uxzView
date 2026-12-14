@@ -50,6 +50,7 @@ struct SaveOptions {
     // for a future tag-normalization step and currently changes nothing.
     bool fixOrientation = true;
     bool targetSizeEnabled = false;
+    bool strictTargetSize = false;
     static constexpr qint64 MaxTargetBytes = 2048 * MiB;
     qint64 targetBytes = 150 * 1024; // Target file size in bytes.
     // Effective quality for this image and option set. Never persisted.
@@ -83,7 +84,9 @@ TargetSizeResult optimizeForTargetSize(const ImageDocument &document, const Save
 struct DocumentSaveResult {
     QString error;
     ImageFileState source;
-    bool writtenMetadata = false;
+    std::shared_ptr<const Metadata> metadata = {};
+    QString metadataWarning = {};
+    qint64 outputBytes = 0;
 };
 // The caller has already confirmed the destination and resolved interactive options.
 DocumentSaveResult saveDocument(const CodecRegistry &registry, const ImageDocument &document,

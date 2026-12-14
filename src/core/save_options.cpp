@@ -6,6 +6,7 @@
 #include "localization.h"
 #include "metadata.h"
 #include <QIODevice>
+#include <QFileInfo>
 #include <QHash>
 #include <QImage>
 #include <QJsonObject>
@@ -104,6 +105,7 @@ QJsonObject SaveOptions::toJson() const {
             {QStringLiteral("keepIcc"), keepIcc},
             {QStringLiteral("fixOrientation"), fixOrientation},
             {QStringLiteral("targetSizeEnabled"), targetSizeEnabled},
+            {QStringLiteral("strictTargetSize"), strictTargetSize},
             {QStringLiteral("targetBytes"), double(targetBytes)}};
 }
 SaveOptions SaveOptions::fromJson(const QJsonObject &object) {
@@ -124,6 +126,7 @@ SaveOptions SaveOptions::fromJson(const QJsonObject &object) {
     options.keepIcc = object.value(QStringLiteral("keepIcc")).toBool(true);
     options.fixOrientation = object.value(QStringLiteral("fixOrientation")).toBool(true);
     options.targetSizeEnabled = object.value(QStringLiteral("targetSizeEnabled")).toBool(false);
+    options.strictTargetSize = object.value(QStringLiteral("strictTargetSize")).toBool();
     options.targetBytes =
         qint64(std::clamp(object.value(QStringLiteral("targetBytes")).toDouble(150 * 1024),
                           1024.0, double(MaxTargetBytes)));
@@ -210,6 +213,8 @@ CodecRegistry::EncodeOptions saveEncodeOptions(const SaveOptions &options) {
     encode.keepXmp = options.keepXmp;
     encode.keepIcc = options.keepIcc;
     encode.alphaWhite = options.alphaMode == SaveOptions::AlphaMode::Keep ? 0 : 1;
+    if (options.targetSizeEnabled && options.strictTargetSize && saveCapabilities(options.format).targetSize)
+        encode.maximumBytes = options.targetBytes;
     return encode;
 }
 TargetSizeResult optimizeForTargetSize(const ImageDocument &document, const SaveOptions &options,
@@ -323,12 +328,22 @@ DocumentSaveResult saveDocument(const CodecRegistry &registry, const ImageDocume
     if (cancel.load()) return {aborted(), {}};
     DocumentSaveResult result{registry.saveWithOptions(document, path, format, encode, true,
                               expectedTarget, [&] { return cancel.load() ? aborted() : QString(); }), {}};
-    if (result.error.isEmpty() && adopt) {
+    if (!result.error.isEmpty()) return result;
+    if (adopt) {
         result.source = observeImageFile(path);
+        result.outputBytes = result.source.bytes;
         const auto &metadata = document.metadata;
-        result.writtenMetadata = !exportNeedsStreaming(document.pixels) && metadata && metadata->data &&
+        // The adopted document and its edit history must only expose tags
+        // that actually survived the export, including thumbnail changes.
+        if (!exportNeedsStreaming(document.pixels) && metadata && metadata->data &&
             metadataWritable(format) && ((encode.keepExif && metadata->hasExif) ||
-            (encode.keepIptc && metadata->hasIptc) || (encode.keepXmp && metadata->hasXmp));
+            (encode.keepIptc && metadata->hasIptc) || (encode.keepXmp && metadata->hasXmp))) {
+            result.metadata = readMetadata(path, result.metadataWarning);
+            if (observeImageFile(path).revision != result.source.revision)
+                result.metadata.reset();
+        }
+    } else if (options.targetSizeEnabled) {
+        result.outputBytes = QFileInfo(path).size();
     }
     return result;
 }

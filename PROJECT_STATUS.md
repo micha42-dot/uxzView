@@ -1,6 +1,6 @@
 # Projektstatus – üxzView
 
-**Version 0.6.2 · Stand: 12.12.2026**
+**Version 0.6.3 · Stand 14.12.2026**
 
 C++20 und Qt 6; inspiriert von IrfanView und nomacs. Zielplattformen sind Windows 10 ab 1809, Windows 11, Linux und macOS. Fertige Pakete werden zunächst für Windows x64 vorbereitet. Native Windows-10-/Linux-/macOS-Prüfungen bleiben offen.
 
@@ -348,6 +348,6 @@ Eine große Effektgalerie, 8BF, Audio/Video und KI-Dienste gehören nicht zum ak
 
 ## Entwicklung und Auslieferung
 
-[Architektur](docs/ARCHITECTURE.md) beschreibt Zuständigkeiten, Threads und Speicherverträge; [Entwicklung](docs/DEVELOPMENT.md) die reproduzierbaren Prüfabläufe. `CMakeLists.txt` ist die maßgebliche Versionsquelle. Der aktuelle Wartungsstand trägt 0.6.2; bestehende Profile und Werkzeugpakete bleiben kompatibel.
+[Architektur](docs/ARCHITECTURE.md) beschreibt Zuständigkeiten, Threads und Speicherverträge. [Entwicklung](docs/DEVELOPMENT.md) dokumentiert die reproduzierbaren Prüfabläufe. `CMakeLists.txt` ist die maßgebliche Versionsquelle. Der aktuelle Wartungsstand trägt 0.6.3. Bestehende Profile und Werkzeugpakete bleiben kompatibel.
 
 Die gemeinsamen Ausgaben liegen unter `dist/uxzView`, `dist/uxzView-win64.zip` und `dist/uxzView-source.zip`; Quellhinweise und Prüfsummen liegen ebenfalls direkt unter `dist`. Die Release-Paketierung prüft eigene Binärdateien und Drittanbieter-Quellen und schließt private Profile aus. Werkzeugpakete unter `dist/tools` sind eigenständige optionale Downloads. Kein zusätzliches Release- oder GitHub-Quellverzeichnis. [Release-Anleitung](docs/RELEASING.md), [GitHub-Vorbereitung](docs/GITHUB.md).

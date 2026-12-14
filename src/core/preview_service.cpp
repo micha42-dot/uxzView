@@ -584,13 +584,13 @@ qint64 ImageLoadCache::speculativeAllowance() {
 }
 void ImageLoadCache::configure(int imageMiB, int previewMiB, bool rawPreviews) {
     QMutexLocker lock(&cacheMutex);
-    ++cacheEpoch;
     const auto requestedDocuments = std::clamp(imageMiB, 0, 512) * 1024 * 1024;
     const auto requestedPreviews = std::clamp(previewMiB, 0, 64) * 1024 * 1024;
     if (cacheConfigured && requestedDocuments == documentBudget && requestedPreviews == previewBudget) {
-        rawPreviewsEnabled.store(rawPreviews);
+        if (rawPreviewsEnabled.exchange(rawPreviews) != rawPreviews) ++cacheEpoch;
         return;
     }
+    ++cacheEpoch;
     cacheConfigured = true;
     documentBudget = requestedDocuments;
     previewBudget = requestedPreviews;

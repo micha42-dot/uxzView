@@ -1,4 +1,10 @@
 [
+["Größenlimit überschritten. Datei wurde nicht gespeichert.", "Size limit exceeded. The file was not saved.", "크기 제한을 초과하여 파일을 저장하지 않았습니다.", "サイズ制限を超えたため、ファイルは保存されませんでした。", "Taille limite dépassée. Le fichier n’a pas été enregistré."],
+["Zielgröße überschritten (%1 statt %2 Byte).", "Target size exceeded (%1 instead of %2 bytes).", "목표 크기를 초과했습니다(%2바이트 대신 %1바이트).", "目標サイズを超えました（%2 バイトに対して %1 バイト）。", "Taille cible dépassée (%1 au lieu de %2 octets)."],
+["Als feste Obergrenze verwenden", "Use as a hard limit", "최대 크기로 제한", "厳密な上限として使用", "Utiliser comme limite stricte"],
+["Einstellungen werden gespeichert …", "Saving settings …", "설정 저장 중 …", "設定を保存しています …", "Enregistrement des préférences …"],
+["Einige geänderte Einstellungen wurden inzwischen auch in einem anderen Fenster geändert. Eigene Änderungen übernehmen?", "Some settings you edited also changed in another window. Apply your changes?", "편집한 설정 중 일부가 다른 창에서도 변경되었습니다. 내 변경 사항을 적용할까요?", "編集した設定の一部が別のウィンドウでも変更されました。自分の変更を適用しますか？", "Certains réglages modifiés ont aussi changé dans une autre fenêtre. Appliquer vos modifications ?"],
+["Der Speicherort hat sich geändert. Der Löschvorgang wurde abgebrochen.", "The file path changed. Deletion was cancelled.", "파일 경로가 변경되어 삭제를 취소했습니다.", "ファイルの場所が変わったため、削除を中止しました。", "Le chemin a changé. La suppression a été annulée."],
 ["Einstellungen durchsuchen", "Search settings", "설정 검색", "設定を検索", "Rechercher un réglage"],
 ["Suchergebnisse", "Search results", "검색 결과", "検索結果", "Résultats de recherche"],
 ["Keine Treffer", "No matches", "검색 결과 없음", "該当なし", "Aucun résultat"],

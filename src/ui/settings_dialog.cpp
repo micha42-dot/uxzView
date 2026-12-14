@@ -437,6 +437,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
         cropRatios_ = new CropRatioEditor(QSettings().value(QStringLiteral("crop/customRatios")).toStringList());
         crop->addRow(IX_TEXT("Eigene Seitenverhältnisse:"), cropRatios_);
         configureControls(crop->parentWidget());
+        rememberNewControls();
     });
     auto *storage = page(QStringLiteral("section/storage"), IX_TEXT("Speichern"));
     storage->parentWidget()->setObjectName(QStringLiteral("saveSettingsPage"));
@@ -448,13 +449,14 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
     storage->addRow(IX_TEXT("Standardformat:"), savePreference_);
     saveFormat_ = new QComboBox;
     saveFormat_->setObjectName(QStringLiteral("save/format"));
-    const auto storedFormat = canonicalSaveFormat(settings.value(QStringLiteral("save/format"), QStringLiteral("png")).toByteArray());
-    const auto loadSaveFormats = [this, storedFormat] {
+    const auto loadSaveFormats = [this] {
         if (saveFormatsLoaded_) return;
         saveFormatsLoaded_ = true;
+        const auto storedFormat = canonicalSaveFormat(QSettings().value(QStringLiteral("save/format"), QStringLiteral("png")).toByteArray());
         for (const auto &format : writableSaveFormats())
             saveFormat_->addItem(format.label, QString::fromLatin1(format.id));
         saveFormat_->setCurrentIndex(saveFormat_->findData(QString::fromLatin1(storedFormat)));
+        rememberNewControls();
     };
     const int savePageIndex = pages_->count() - 1;
     connect(categories_, &QListWidget::currentRowChanged, this, [loadSaveFormats, savePageIndex](int index) {
@@ -572,6 +574,7 @@ SettingsDialog::SettingsDialog(QWidget *parent, QString storageHome) : QDialog(p
     const QSize minimum = layout->minimumSize();
     resize(QSize(std::max(760, minimum.width()), std::max(460, minimum.height()))
                .boundedTo(available - QSize(32, 48)));
+    rememberNewControls();
 }
 void SettingsDialog::buildFullscreenPage(QFormLayout *fullscreen) {
     QSettings settings;
@@ -623,6 +626,7 @@ void SettingsDialog::buildFullscreenPage(QFormLayout *fullscreen) {
         }
     });
     configureControls(fullscreen->parentWidget());
+    rememberNewControls();
 }
 void SettingsDialog::configureControls(QWidget *root) {
     const int controlHeight = optionControlHeight(fontMetrics());
@@ -695,10 +699,10 @@ void SettingsDialog::setupSearch(QLineEdit *search, QListWidget *results) {
         if (terms.isEmpty()) return;
         for (int i = 0; i < pages_->count(); ++i) {
             const auto section = categories_->item(i)->text();
-            auto add = [&](QString label, const QString &target = {}) {
+            auto add = [&](QString label, const QString &target = {}, const QString &choices = {}) {
                 if (label.isEmpty()) return;
                 const auto text = section == label ? label : section + QStringLiteral("  ›  ") + label;
-                const auto haystack = text + QLatin1Char(' ') + target;
+                const auto haystack = text + QLatin1Char(' ') + target + QLatin1Char(' ') + choices;
                 for (const auto &term : terms)
                     if (!haystack.contains(term, Qt::CaseInsensitive)) return;
                 auto *item = new QListWidgetItem(text, results);
@@ -717,20 +721,25 @@ void SettingsDialog::setupSearch(QLineEdit *search, QListWidget *results) {
                 add(IX_TEXT("Informationen im Vollbild anzeigen"), QStringLiteral("fullscreen/infoEditor"));
                 add(IX_TEXT("Hintergrundfarbe:"), QStringLiteral("fullscreen/background"));
             }
-            if (!cropRatios_ && page->findChild<QWidget *>(QStringLiteral("cropSettingsPage")))
+            if (page->findChild<QWidget *>(QStringLiteral("cropSettingsPage")))
                 add(IX_TEXT("Eigene Seitenverhältnisse:"), QStringLiteral("crop/customRatios"));
             if (page->findChild<QWidget *>(QStringLiteral("performance/imageCacheMiB")) &&
                 !page->findChild<QComboBox *>(QStringLiteral("performanceProfile")))
-                add(IX_TEXT("Leistungsprofil:"), QStringLiteral("performanceProfile"));
+                add(IX_TEXT("Leistungsprofil:"), QStringLiteral("performanceProfile"),
+                    QStringList{IX_TEXT("Speichersparend"), IX_TEXT("Ausgewogen"), IX_TEXT("Hoher Durchsatz")}.join(QLatin1Char(' ')));
             for (auto *form : page->findChildren<QFormLayout *>()) {
                 for (int row = 0; row < form->rowCount(); ++row) {
                     auto *field = form->itemAt(row, QFormLayout::FieldRole);
                     if (!field) field = form->itemAt(row, QFormLayout::SpanningRole);
                     auto *widget = field ? field->widget() : nullptr;
                     if (!widget) continue;
-                    if (auto *label = qobject_cast<QLabel *>(form->labelForField(widget)))
-                        add(label->text(), widget->objectName());
-                    else if (widget == fullscreenInfo_)
+                    if (widget == cropRatios_) continue;
+                    if (auto *label = qobject_cast<QLabel *>(form->labelForField(widget))) {
+                        QStringList choices;
+                        if (auto *combo = qobject_cast<QComboBox *>(widget))
+                            for (int j = 0; j < combo->count(); ++j) choices.append(combo->itemText(j));
+                        add(label->text(), widget->objectName(), choices.join(QLatin1Char(' ')));
+                    } else if (widget == fullscreenInfo_)
                         add(IX_TEXT("Informationen im Vollbild anzeigen"), widget->objectName());
                     else if (auto *button = qobject_cast<QAbstractButton *>(widget))
                         add(button->text(), widget->objectName());
@@ -761,12 +770,19 @@ void SettingsDialog::selectPage(const QString &objectName) {
     if (objectName.isEmpty()) return;
     auto target = objectName;
     if (objectName.startsWith(QStringLiteral("fullscreen/"))) target = QStringLiteral("fullscreenSettingsPage");
+    else if (objectName == QStringLiteral("performanceProfile")) target = QStringLiteral("performance/imageCacheMiB");
     else if (objectName == QStringLiteral("crop/customRatios") || objectName == QStringLiteral("addCropRatio") ||
              objectName == QStringLiteral("removeCropRatio")) target = QStringLiteral("cropSettingsPage");
     if (auto *page = findChild<QWidget *>(target))
         for (int i = 0; i < pages_->count(); ++i)
             if (pages_->widget(i) == page || pages_->widget(i)->isAncestorOf(page)) {
                 categories_->setCurrentRow(i);
+                // Changing the page constructs lazy editors synchronously.
+                if (auto *field = pages_->widget(i)->findChild<QWidget *>(objectName))
+                    page = field;
+                if (page == fullscreenInfo_) {
+                    if (auto *check = page->findChild<QCheckBox *>()) page = check;
+                }
                 if (auto *scroll = qobject_cast<QScrollArea *>(pages_->widget(i)))
                     scroll->ensureWidgetVisible(page);
                 if (page->isEnabled() && page->focusPolicy() != Qt::NoFocus)
@@ -774,7 +790,11 @@ void SettingsDialog::selectPage(const QString &objectName) {
                 return;
             }
 }
+void SettingsDialog::reject() {
+    if (!saving_) QDialog::reject();
+}
 void SettingsDialog::accept() {
+    if (saving_) return;
     if (saveFormatsLoaded_ && !savePreference_->currentData().toBool() && saveFormat_->currentIndex() < 0) {
         QMessageBox::warning(this, IX_TEXT("Speichern"), IX_TEXT("Bitte ein verfügbares Ausgabeformat wählen."));
         selectPage(QStringLiteral("saveSettingsPage"));
@@ -795,7 +815,95 @@ void SettingsDialog::accept() {
                 }
         }
     }
+    QScopedValueRollback<bool> busy(saving_, true);
     QSettings settings;
+    const auto current = controlValues();
+    QVariantMap values;
+    bool conflict = false;
+    for (auto it = current.cbegin(); it != current.cend(); ++it) {
+        if (initialValues_.value(it.key()) == it.value()) continue;
+        const auto stored = settings.value(it.key());
+        if (stored == it.value()) continue;
+        if (stored != storedValues_.value(it.key())) conflict = true;
+        values.insert(it.key(), it.value());
+    }
+    if (conflict && QMessageBox::question(this, IX_TEXT("Einstellungen"),
+            IX_TEXT("Einige geänderte Einstellungen wurden inzwischen auch in einem anderen Fenster geändert. Eigene Änderungen übernehmen?"),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+        return;
+    const bool switchMode = portable_->isChecked() != AppStorage::portableRequested(storageHome_);
+    if (switchMode) {
+        if (settings.status() != QSettings::NoError || !settings.isWritable()) {
+            QMessageBox::warning(this, IX_TEXT("Speichern"), IX_TEXT("Einstellungen konnten nicht gespeichert werden."));
+            return;
+        }
+        QString error;
+        if (portable_->isChecked()) {
+            QVariantMap profile = values;
+            for (const auto &key : settings.allKeys())
+                if (!profile.contains(key)) profile.insert(key, settings.value(key));
+            const auto home = storageHome_, source = AppStorage::dataRoot();
+            std::atomic_bool cancel = false;
+            QProgressDialog progress(IX_TEXT("Portables Profil wird kopiert …"), IX_TEXT("Abbrechen"), 0, 0, this);
+            progress.setWindowModality(Qt::WindowModal);
+            progress.setMinimumDuration(0);
+            connect(&progress, &QProgressDialog::canceled, this, [&cancel] { cancel.store(true); });
+            QFutureWatcher<QString> watcher;
+            connect(&watcher, &QFutureWatcherBase::finished, &progress, &QDialog::accept);
+            watcher.setFuture(QtConcurrent::run([home, source, profile, &cancel] {
+                return AppStorage::preparePortable(home, profile, source, cancel);
+            }));
+            waitForGuiWorker(watcher, progress, true);
+            error = watcher.result();
+        } else
+            error = AppStorage::disablePortable(storageHome_);
+        if (!error.isEmpty()) {
+            QMessageBox::warning(this, IX_TEXT("Speichern"), error);
+            return;
+        }
+    }
+    changed_ = switchMode || !values.isEmpty();
+    const auto page = pages_->currentWidget()->objectName();
+    if (settings.value(QStringLiteral("ui/lastSettingsPage")).toString() != page)
+        values.insert(QStringLiteral("ui/lastSettingsPage"), page);
+    if (!values.isEmpty()) {
+        QProgressDialog progress(IX_TEXT("Einstellungen werden gespeichert …"), QString(), 0, 0, this);
+        progress.setWindowModality(Qt::WindowModal);
+        progress.setCancelButton(nullptr);
+        QFutureWatcher<QSettings::Status> watcher;
+        setEnabled(false);
+        watcher.setFuture(QtConcurrent::run([values] {
+            QSettings output;
+            for (auto it = values.cbegin(); it != values.cend(); ++it)
+                output.setValue(it.key(), it.value());
+            output.sync();
+            return output.status();
+        }));
+        waitForGuiWorker(watcher, progress);
+        setEnabled(true);
+        if (watcher.result() != QSettings::NoError) {
+            QMessageBox::warning(this, IX_TEXT("Speichern"), IX_TEXT("Einstellungen konnten nicht gespeichert werden."));
+            return;
+        }
+    }
+    if (switchMode)
+        QMessageBox::information(this, IX_TEXT("Speichern"), IX_TEXT("Der Speichermodus wird nach einem Neustart wirksam."));
+    QDialog::accept();
+    if (changed_) {
+        if (auto *owner = qobject_cast<MainWindow *>(parentWidget()))
+            owner->applyControlSettings();
+    }
+}
+void SettingsDialog::rememberNewControls() {
+    const auto current = controlValues();
+    QSettings stored;
+    for (auto it = current.cbegin(); it != current.cend(); ++it) {
+        if (initialValues_.contains(it.key())) continue;
+        initialValues_.insert(it.key(), it.value());
+        storedValues_.insert(it.key(), stored.value(it.key()));
+    }
+}
+QVariantMap SettingsDialog::controlValues() const {
     QVariantMap values;
     if (fullscreenInfo_) {
         fullscreenInfo_->store(values);
@@ -822,60 +930,7 @@ void SettingsDialog::accept() {
     values.insert(QStringLiteral("ui/theme"), theme_->currentData());
     values.insert(QStringLiteral("save/preferOriginal"), savePreference_->currentData());
     if (saveFormat_->currentIndex() >= 0) values.insert(QStringLiteral("save/format"), saveFormat_->currentData());
-    values.insert(QStringLiteral("capture/shortcut"), shortcut.toString(QKeySequence::PortableText));
-    const bool switchMode = portable_->isChecked() != AppStorage::portableRequested(storageHome_);
-    if (switchMode) {
-        if (settings.status() != QSettings::NoError || !settings.isWritable()) {
-            QMessageBox::warning(this, IX_TEXT("Speichern"), IX_TEXT("Einstellungen konnten nicht gespeichert werden."));
-            return;
-        }
-        QString error;
-        if (portable_->isChecked()) {
-            // Only a new portable profile needs a snapshot of settings owned by
-            // other features. Regular saves must leave those keys alone.
-            QVariantMap profile = values;
-            for (const auto &key : settings.allKeys())
-                if (!profile.contains(key)) profile.insert(key, settings.value(key));
-            const auto home = storageHome_, source = AppStorage::dataRoot();
-            std::atomic_bool cancel = false;
-            QProgressDialog progress(IX_TEXT("Portables Profil wird kopiert …"), IX_TEXT("Abbrechen"), 0, 0, this);
-            progress.setWindowModality(Qt::WindowModal);
-            progress.setMinimumDuration(0);
-            connect(&progress, &QProgressDialog::canceled, this, [&cancel] { cancel.store(true); });
-            QFutureWatcher<QString> watcher;
-            connect(&watcher, &QFutureWatcherBase::finished, &progress, &QDialog::accept);
-            watcher.setFuture(QtConcurrent::run([home, source, profile, &cancel] {
-                return AppStorage::preparePortable(home, profile, source, cancel);
-            }));
-            waitForGuiWorker(watcher, progress, true);
-            error = watcher.result();
-        } else
-            error = AppStorage::disablePortable(storageHome_);
-        if (!error.isEmpty()) {
-            QMessageBox::warning(this, IX_TEXT("Speichern"), error);
-            return;
-        }
-    }
-    changed_ = switchMode;
-    for (auto it = values.cbegin(); it != values.cend(); ++it)
-        if (settings.value(it.key()) != it.value()) {
-            changed_ = true;
-            settings.setValue(it.key(), it.value());
-        }
-    const auto page = pages_->currentWidget()->objectName();
-    const bool pageChanged = settings.value(QStringLiteral("ui/lastSettingsPage")).toString() != page;
-    if (pageChanged) settings.setValue(QStringLiteral("ui/lastSettingsPage"), page);
-    if (changed_ || pageChanged) settings.sync();
-    if (settings.status() != QSettings::NoError) {
-        QMessageBox::warning(this, IX_TEXT("Speichern"), IX_TEXT("Einstellungen konnten nicht gespeichert werden."));
-        return;
-    }
-    if (switchMode)
-        QMessageBox::information(this, IX_TEXT("Speichern"), IX_TEXT("Der Speichermodus wird nach einem Neustart wirksam."));
-    QDialog::accept();
-    if (changed_) {
-        if (auto *owner = qobject_cast<MainWindow *>(parentWidget()))
-            owner->applyControlSettings();
-    }
+    values.insert(QStringLiteral("capture/shortcut"), captureShortcut_->keySequence().toString(QKeySequence::PortableText));
+    return values;
 }
 } // namespace ix
