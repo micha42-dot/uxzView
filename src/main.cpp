@@ -20,6 +20,7 @@
 #include <QDebug>
 #include <QFile>
 #include <QFileInfo>
+#include <QImageWriter>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLibrary>
@@ -71,6 +72,8 @@ int main(int argc, char **argv) {
         QStringLiteral("Decode an image and print JSON without opening a window"), QStringLiteral("path")));
     parser.addOption(QCommandLineOption(QStringLiteral("probe-modules"),
                                         QStringLiteral("Check compiled optional modules and print JSON")));
+    parser.addOption(QCommandLineOption(QStringLiteral("probe-writers"),
+                                        QStringLiteral("List Qt image writers for deployment as JSON")));
     parser.addOption(QCommandLineOption(QStringLiteral("memory-info"),
                                         QStringLiteral("Print the active image memory budget as JSON")));
     parser.addPositionalArgument(QStringLiteral("image"), QStringLiteral("Bilddatei"),
@@ -82,6 +85,15 @@ int main(int argc, char **argv) {
         output.setEncoding(QStringConverter::Utf8);
         output << QGuiApplication::applicationDisplayName() << QLatin1Char(' ')
                << QCoreApplication::applicationVersion() << Qt::endl;
+        return 0;
+    }
+    if (parser.isSet(QStringLiteral("probe-writers"))) {
+        QJsonArray formats;
+        for (const auto &format : QImageWriter::supportedImageFormats())
+            formats.append(QString::fromLatin1(format));
+        const QJsonObject result{{QStringLiteral("qt"), QString::fromLatin1(qVersion())},
+                                 {QStringLiteral("writers"), formats}};
+        QTextStream(stdout) << QJsonDocument(result).toJson(QJsonDocument::Compact) << Qt::endl;
         return 0;
     }
     if (parser.isSet(QStringLiteral("probe-modules"))) {

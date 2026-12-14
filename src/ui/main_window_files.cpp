@@ -67,9 +67,17 @@ void MainWindow::startSaveFormatsWarmup() {
         QElapsedTimer elapsed;
         if (trace) elapsed.start();
         (void)CodecRegistry::writableExtensions();
-        if (jpegliEnabled())
-            (void)warmJpegEncoder();
-        if (trace) qInfo("ix-save encoder warmup %.3f ms", elapsed.nsecsElapsed() / 1e6);
+        if (trace) qInfo("ix-save writer list %.3f ms", elapsed.nsecsElapsed() / 1e6);
+    });
+    // The Windows writer list no longer loads the JPEG plugin as a side
+    // effect. Only the list is needed to show the picker, so don't make it
+    // wait for the first JPEG encode on a cold machine.
+    jpegWarmup_ = saveFormatsWarmup_.then(QtFuture::Launch::Async, [] {
+        const bool trace = qEnvironmentVariableIntValue("IX_PROFILE_SAVE") != 0;
+        QElapsedTimer elapsed;
+        if (trace) elapsed.start();
+        if (CodecRegistry::canWrite("jpeg")) (void)warmJpegEncoder();
+        if (trace) qInfo("ix-save JPEG warmup %.3f ms", elapsed.nsecsElapsed() / 1e6);
     });
 }
 
@@ -179,6 +187,9 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
     }
     if (target.format.id.isEmpty()) { showError(IX_TEXT("Kein schreibbares Bildformat verfügbar.")); return false; }
     SaveOptions saveOptions = loadSaveOptions(target.format.id);
+    const bool traceSave = qEnvironmentVariableIntValue("IX_PROFILE_SAVE") != 0;
+    QElapsedTimer saveTimer;
+    if (traceSave) saveTimer.start();
     bool rememberOptions = false;
     SaveOptionsDialog::TargetOptimization targetOptimization;
     const auto cancelOptimization = qScopeGuard([&] {
@@ -320,6 +331,7 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
         // The native dialog runs its own modal loop; the companion is a child
         // tool window and stays interactive while it is open.
         const bool accepted = chooser.exec() == QDialog::Accepted;
+        if (traceSave) saveTimer.restart();
         if (accepted) {
             const auto paths = chooser.selectedFiles();
             // The Qt picker can retain a file selection alongside typed text.
@@ -350,11 +362,34 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
         else if (companion)
             rememberOptions = true;
     }
-    const auto targetRevision = runGuiWorker([path, rememberOptions, saveOptions] {
+    const auto format = target.format.id;
+    const auto targetPath = QFileInfo(path).absoluteFilePath();
+    const bool warnLosses = settings.value(QStringLiteral("save/warnLosses"), true).toBool();
+    const bool askAlpha = saveOptions.alphaMode == SaveOptions::AlphaMode::Ask && format != "jpeg";
+    const bool checkAlpha = (askAlpha || warnLosses) && !alphaWritable(format) && output.pixels.hasAlphaChannel();
+    // Directory comparison can resolve filesystem paths, and an opaque AVIF
+    // can require a full alpha scan. Keep both off the GUI thread along with
+    // the profile write and target check, with feedback even before encoding.
+    struct SavePreflight {
+        QString revision;
+        bool adopt;
+        bool transparent;
+    };
+    QProgressDialog progress(IX_TEXT("Bild wird gespeichert …"), IX_TEXT("Abbrechen"), 0, 0, this);
+    progress.setWindowModality(Qt::ApplicationModal);
+    QFutureWatcher<SavePreflight> preflight;
+    preflight.setFuture(QtConcurrent::run([path, rememberOptions, saveOptions, selection, targetPath,
+                                           source = document_.path, checkAlpha, pixels = output.pixels] {
         if (rememberOptions)
             storeSaveOptions(saveOptions);
-        return QFileInfo::exists(path) ? imageFileKey(path) : QString();
-    });
+        return SavePreflight{QFileInfo::exists(path) ? imageFileKey(path) : QString(),
+                             !selection && (source.isEmpty() || QFileInfo(targetPath).dir() == QFileInfo(source).dir()),
+                             checkAlpha && imageHasRealTransparency(pixels)};
+    }));
+    waitForGuiWorker(preflight, progress, true);
+    if (progress.wasCanceled()) return false;
+    const auto [targetRevision, adopt, hasTransparency] = preflight.future().takeResult();
+    if (traceSave) qInfo("ix-save %s preparation %lld ms", format.constData(), static_cast<long long>(saveTimer.elapsed()));
     // The chooser above never confirms overwrites, so ask exactly once here,
     // including Save As onto a different existing file.
     if (!targetRevision.isEmpty()) {
@@ -369,21 +404,11 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
             QMessageBox::Yes)
             return false;
     }
-    const auto format = target.format.id;
     if (const auto error = CodecRegistry::encodeLimitError(output.pixels, format); !error.isEmpty()) {
         showError(error);
         return false;
     }
     auto registry = registry_;
-    const bool warnLosses = settings.value(QStringLiteral("save/warnLosses"), true).toBool();
-    const bool askAlpha = saveOptions.alphaMode == SaveOptions::AlphaMode::Ask && format != "jpeg";
-    bool hasTransparency = false;
-    if ((askAlpha || warnLosses) && !alphaWritable(format) && output.pixels.hasAlphaChannel()) {
-        // A fully opaque alpha channel may require reading all pixels.
-        hasTransparency = output.pixels.sizeInBytes() >= 16 * MiB
-            ? runGuiWorker([pixels = output.pixels] { return imageHasRealTransparency(pixels); })
-            : imageHasRealTransparency(output.pixels);
-    }
     if (askAlpha && hasTransparency) {
         QMessageBox ask(this);
         ask.setWindowTitle(IX_TEXT("Transparenz"));
@@ -409,9 +434,6 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
     if (!targetSize)
         saveOptions.autoQuality = -1;
     const auto encode = saveEncodeOptions(saveOptions);
-    const auto targetPath = QFileInfo(path).absoluteFilePath();
-    const bool adopt = !selection && (document_.path.isEmpty() ||
-        QFileInfo(targetPath).dir() == QFileInfo(document_.path).dir());
     // Losses the user explicitly opted out of (deselected metadata) are not
     // warned about; the global switch still suppresses everything.
     const auto losses = warnLosses ? CodecRegistry::exportLosses(output, format, &encode, hasTransparency)
@@ -426,15 +448,20 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
     // discards the staged file instead of publishing a partial export.
     const QString abortText = IX_TEXT("Abgebrochen.");
     auto cancelSave = targetOptimization.cancel ? targetOptimization.cancel : std::make_shared<std::atomic_bool>(false);
-    QProgressDialog progress(IX_TEXT("Bild wird gespeichert …"), IX_TEXT("Abbrechen"), 0, 0, this);
-    progress.setWindowModality(Qt::ApplicationModal);
+    if (traceSave) saveTimer.restart();
     connect(&progress, &QProgressDialog::canceled, &progress, [cancelSave] { cancelSave->store(true); });
     QFutureWatcher<DocumentSaveResult> watcher;
     connect(&watcher, &QFutureWatcherBase::finished, &progress, &QProgressDialog::accept);
     watcher.setFuture(QtConcurrent::run([=] {
         try {
-            return saveDocument(registry, output, path, targetRevision, saveOptions,
-                                targetOptimization.future, adopt, *cancelSave);
+            auto saved = saveDocument(registry, output, path, targetRevision, saveOptions,
+                                      targetOptimization.future, adopt, *cancelSave);
+            if (saved.error.isEmpty()) {
+                // Destroying QSettings can synchronously flush a portable INI
+                // file. Keep that disk write off the event thread as well.
+                updateRecent(QStringLiteral("saved"), path);
+            }
+            return saved;
         } catch (const std::exception &error) {
             return DocumentSaveResult{localized(QString::fromUtf8(error.what())), {}};
         } catch (...) {
@@ -443,6 +470,7 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
     }));
     waitForGuiWorker(watcher, progress, true);
     const auto result = watcher.future().takeResult();
+    if (traceSave) qInfo("ix-save writer %lld ms", static_cast<long long>(saveTimer.restart()));
     if (!result.error.isEmpty()) {
         // A user cancellation is not an error: the document keeps its edits.
         if (result.error == abortText)
@@ -450,7 +478,6 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
         showError(result.error);
         return false;
     }
-    updateRecent(QStringLiteral("saved"), path);
     // Exports to another directory keep the active document and folder index.
     if (adopt) {
         const auto updateSource = [&](ImageDocument &document) {
@@ -474,6 +501,7 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
         refreshFiles();
         updateStatus();
     }
+    if (traceSave) qInfo("ix-save refresh %lld ms", static_cast<long long>(saveTimer.elapsed()));
     return true;
 }
 void MainWindow::fileOperation(const QString &op) {

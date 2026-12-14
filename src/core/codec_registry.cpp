@@ -14,12 +14,15 @@
 #include "save_formats.h"
 #include <QBuffer>
 #include <QColorSpace>
+#include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QDebug>
 #include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QImageWriter>
+#include <QJsonDocument>
 #include <QPainter>
 #include <QSet>
 #include <QMap>
@@ -326,9 +329,40 @@ ImageResult CodecRegistry::read(const QString &p, int page) const {
         }
     return {{}, IX_TEXT("Kein passender Decoder gefunden.")};
 }
+namespace {
+QList<QByteArray> installedWriters() {
+#ifdef Q_OS_WIN
+    // The Windows bundle probes its own plugins during deployment. A custom
+    // plugin search path or a changed installation needs a fresh Qt probe.
+    const QDir app(QCoreApplication::applicationDirPath());
+    QFile file(app.filePath(QStringLiteral("image-writers.json")));
+    if (!file.open(QIODevice::ReadOnly) || file.size() > 65536) return {};
+    const auto cache = QJsonDocument::fromJson(file.readAll()).object();
+    if (cache.value(QStringLiteral("qt")).toString() != QString::fromLatin1(qVersion())) return {};
+    for (const auto &root : QCoreApplication::libraryPaths())
+        if (QDir(root) != app && QDir(root).exists(QStringLiteral("imageformats"))) return {};
+    QJsonObject plugins;
+    const QDir folder(app.filePath(QStringLiteral("imageformats")));
+    for (const auto &entry : folder.entryInfoList({QStringLiteral("*.dll")}, QDir::Files))
+        plugins.insert(entry.fileName(), entry.size());
+    if (plugins.isEmpty() || plugins != cache.value(QStringLiteral("plugins")).toObject()) return {};
+    QList<QByteArray> writers;
+    for (const auto &entry : cache.value(QStringLiteral("writers")).toArray()) {
+        const auto key = entry.toString().toLatin1();
+        if (key.isEmpty() || key.size() > 32 || !std::all_of(key.cbegin(), key.cend(), [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+        })) return {};
+        writers.append(key);
+    }
+    if (writers.contains("jpeg") && writers.contains("png")) return writers;
+#endif
+    return {};
+}
+} // namespace
 const QList<QByteArray> &CodecRegistry::writableExtensions() {
     static const auto writers = [] {
-        auto formats = QImageWriter::supportedImageFormats();
+        auto formats = installedWriters();
+        if (formats.isEmpty()) formats = QImageWriter::supportedImageFormats();
         formats.removeIf([](const QByteArray &extension) {
             const auto format = normalized(extension);
             return format == "icns" || format == "pdf";

@@ -32,6 +32,10 @@ QList<SaveFormat> writableSaveFormats() {
     QList<SaveFormat> result;
     for (auto &format : formats) {
         if (!PluginStore::formatEnabled(format.id)) continue;
+        // Native and Qt pickers may apply the first wildcard automatically.
+        // Qt can enumerate JFIF before JPG even though our default is .jpg.
+        const auto preferred = format.extensions.indexOf(format.suffix());
+        if (preferred > 0) format.extensions.move(preferred, 0);
         format.label = QString::fromLatin1(format.id).toUpper();
         result.append(std::move(format));
     }

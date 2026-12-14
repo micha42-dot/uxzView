@@ -366,6 +366,7 @@ MainWindow::~MainWindow() {
     prefetchPool_.waitForDone();
     // Let the codec probe finish before application teardown.
     saveFormatsWarmup_.waitForFinished();
+    jpegWarmup_.waitForFinished();
 }
 void MainWindow::deliverDeferredOpen() {
     if (!deferredOpen_) return;

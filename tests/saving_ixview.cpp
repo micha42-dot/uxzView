@@ -74,6 +74,98 @@ class SavingTests : public QObject {
         // explicitly here; the default-off behaviour has its own test.
         QSettings().setValue(QStringLiteral("experimental/jpegli"),true);
     }
+    void localSaveProbe() {
+        QSettings().setValue(QStringLiteral("experimental/jpegli"), false);
+        const auto source = temp_.filePath(QStringLiteral("probe~mv2.avif"));
+        QVERIFY(QFile::copy(qEnvironmentVariable("IX_LOCAL_INPUT"), source));
+        ix::MainWindow window;
+        window.show();
+        window.openPath(source);
+        QTRY_VERIFY(!window.isBusy() && window.document().path == source);
+        const auto &doc = window.document();
+        qInfo() << doc.format << doc.pixels.size() << doc.pixels.format() << ix::imageHasRealTransparency(doc.pixels);
+        const auto target = temp_.filePath(QStringLiteral("probe~mv2.jpg"));
+        QTimer driver;
+        QElapsedTimer elapsed;
+        elapsed.start();
+        bool seen = false;
+        connect(&driver,&QTimer::timeout,&window,[&] {
+            auto *modal = QApplication::activeModalWidget();
+            if (elapsed.elapsed() > 20000) {
+                if(auto *d=qobject_cast<QDialog *>(modal)) d->reject();
+                return;
+            }
+            if (auto *picker = qobject_cast<QFileDialog *>(modal); picker && !seen) {
+                seen = true;
+                qInfo() << "picker" << elapsed.elapsed() << picker->selectedNameFilter() << picker->selectedFiles();
+                const auto filter = picker->nameFilters().filter(QStringLiteral("JPEG")).value(0);
+                picker->selectNameFilter(filter);
+                picker->filterSelected(filter);
+                qInfo() << "filter changed" << elapsed.elapsed() << picker->selectedFiles();
+                auto *editor=picker->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+                editor->setCompleter(nullptr);
+                editor->clearFocus();
+                picker->selectFile(target);
+                QTimer::singleShot(2000, picker, [&elapsed, picker] {
+                    elapsed.restart();
+                    QMetaObject::invokeMethod(picker,"accept",Qt::QueuedConnection);
+                });
+            } else if (auto *box = qobject_cast<QMessageBox *>(modal)) {
+                qInfo() << "message" << elapsed.elapsed() << box->text();
+                box->done(QMessageBox::Yes);
+            }
+        });
+        driver.start(10);
+        window.dispatch(QStringLiteral("saveAs"));
+        driver.stop();
+        qInfo() << "after accept" << elapsed.elapsed() << QFileInfo(target).size();
+        QCOMPARE(QImageReader(target).size(), QSize(1280,549));
+    }
+    void saveAsAvifToJpeg() {
+        if (!ix::CodecRegistry::canWrite("avif")) QSKIP("AVIF writer unavailable");
+        QSettings().setValue(QStringLiteral("experimental/jpegli"), false);
+        const auto source = temp_.filePath(QStringLiteral("opaque~mv2.avif"));
+        const auto target = temp_.filePath(QStringLiteral("opaque~mv2.jpg"));
+        auto pixels = sample().convertToFormat(QImage::Format_ARGB32);
+        pixels.setColorSpace({});
+        QVERIFY(pixels.save(source));
+        const auto original = contents(source);
+        ix::MainWindow window;
+        window.show();
+        window.openPath(source);
+        QTRY_VERIFY(!window.isBusy() && window.document().path == source);
+        bool seen = false;
+        QString selected, message;
+        QTimer driver;
+        connect(&driver, &QTimer::timeout, &window, [&] {
+            auto *modal = QApplication::activeModalWidget();
+            if (auto *picker = qobject_cast<QFileDialog *>(modal)) {
+                if (seen) { picker->reject(); return; }
+                seen = true;
+                const auto filter = picker->nameFilters().filter(QStringLiteral("JPEG")).value(0);
+                picker->selectNameFilter(filter);
+                picker->filterSelected(filter);
+                selected = picker->selectedFiles().value(0);
+                if (selected == target) QMetaObject::invokeMethod(picker, "accept", Qt::QueuedConnection);
+                else picker->reject();
+            } else if (auto *box = qobject_cast<QMessageBox *>(modal)) {
+                message = box->text();
+                box->reject();
+            }
+        });
+        driver.start(20);
+        window.dispatch(QStringLiteral("saveAs"));
+        driver.stop();
+        QVERIFY(seen);
+        QCOMPARE(selected, target);
+        QVERIFY2(message.isEmpty(), qPrintable(message));
+        QCOMPARE(contents(source), original);
+        QImageReader reader(target);
+        QCOMPARE(reader.format(), QByteArray("jpeg"));
+        QCOMPARE(reader.read().size(), pixels.size());
+        QCOMPARE(window.document().path, target);
+        QCOMPARE(QSettings().value(QStringLiteral("files/saved")).toStringList().value(0), target);
+    }
     void centralJpegIsJpegliAndPreservesProperties() {
         ix::ImageDocument document; document.pixels=sample();
         document.pixels.setText(QStringLiteral("Description"),QStringLiteral("A photo 日本語 한국어"));
@@ -245,6 +337,13 @@ class SavingTests : public QObject {
     void formatsAndTargets() {
         const auto formats = ix::writableSaveFormats();
         QVERIFY(!formats.isEmpty());
+        // The packaged Windows list must agree with the actual Qt plugins.
+        auto expected = QImageWriter::supportedImageFormats();
+        expected.removeAll("icns");
+        expected.removeAll("pdf");
+        for (const auto *alias : {"jpg", "jpeg", "jfif"})
+            if (!expected.contains(alias)) expected.append(alias);
+        QCOMPARE(ix::CodecRegistry::writableExtensions(), expected);
         for(const auto &f:formats) {
             QVERIFY(ix::CodecRegistry::canWrite(f.id)); QVERIFY(!f.extensions.isEmpty());
             const auto fixed=ix::preferredSaveTarget(QStringLiteral("/photos/source.png"),"png",formats,false,f.id);
@@ -1141,6 +1240,7 @@ void SavingTests::jpegFilterMatchesCanonicalFormat() {
     // selectedSaveTarget prefers the filename suffix, falling back to the
     // filter; a bare name with a JPEG filter lands on jpeg, not jfif.
     const auto jpegFilter = byId("jpeg")->filter();
+    QCOMPARE(byId("jpeg")->extensions.first(), QStringLiteral("jpg"));
     const auto target = ix::selectedSaveTarget(temp_.filePath(QStringLiteral("photo")),
                                                jpegFilter, formats);
     QCOMPARE(target.format.id, QByteArray("jpeg"));

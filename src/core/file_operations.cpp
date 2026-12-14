@@ -13,6 +13,7 @@
 #include <QTemporaryDir>
 #include <QUuid>
 #ifdef Q_OS_WIN
+#include <QThread>
 #include <qt_windows.h>
 #elif defined(Q_OS_UNIX)
 #include <cerrno>
@@ -105,8 +106,22 @@ QString writeAtomically(const QString &target, bool replace,
     };
     const auto from = extendedPath(staged.fileName());
     const auto to = extendedPath(path);
-    const bool published = MoveFileExW(reinterpret_cast<LPCWSTR>(from.utf16()),
-                                      reinterpret_cast<LPCWSTR>(to.utf16()), MOVEFILE_WRITE_THROUGH);
+    // A shell preview or scanner can briefly hold the completed file without
+    // FILE_SHARE_DELETE. Retry only the rename, never the encode or an overwrite.
+    bool published = false;
+    for (int attempt = 0; ; ++attempt) {
+        published = MoveFileExW(reinterpret_cast<LPCWSTR>(from.utf16()),
+                                reinterpret_cast<LPCWSTR>(to.utf16()), MOVEFILE_WRITE_THROUGH);
+        if (published) break;
+        const DWORD code = GetLastError();
+        if (occupied(path)) break;
+        if ((code != ERROR_SHARING_VIOLATION && code != ERROR_LOCK_VIOLATION) || attempt >= 8) {
+            qWarning("ix-save MoveFileExW failed (Windows error %lu)", code);
+            return IX_TEXT("Dateioperation fehlgeschlagen.") + QStringLiteral(" (Windows %1)").arg(code);
+        }
+        QThread::msleep(25);
+        if (const auto error = verify(); !error.isEmpty()) return error;
+    }
 #elif defined(Q_OS_UNIX)
     int error = 0;
     const bool published = renameNoReplace(staged.fileName(), path, error, false);

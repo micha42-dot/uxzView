@@ -230,7 +230,9 @@ QString warmJpegEncoder() {
     QByteArray encoded;
     QBuffer buffer(&encoded);
     if (!buffer.open(QIODevice::WriteOnly))
-        return QStringLiteral("jpegli warmup: buffer");
+        return QStringLiteral("JPEG warmup: buffer");
+    if (!jpegliEnabled())
+        return image.save(&buffer, "JPEG", 95) ? QString() : QStringLiteral("JPEG warmup: encoder");
     // Errors are irrelevant here; only the side effect (initialisation) matters.
     return writeJpegli(buffer, image, 95, JpegliOptions{});
 }

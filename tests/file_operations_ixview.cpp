@@ -15,6 +15,9 @@
 #include <QJsonDocument>
 #include <QStorageInfo>
 #include <QtTest>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 namespace {
 bool put(const QString &path, const QByteArray &bytes) {
     QFile file(path); return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
@@ -194,6 +197,49 @@ class FileOperationTests : public QObject {
         QCOMPARE(get(target), QByteArray("other writer"));
         QCOMPARE(QDir(folder.path()).entryList(QDir::Files | QDir::Hidden), QStringList{QStringLiteral("output.png")});
     }
+#ifdef Q_OS_WIN
+    void newExportRetriesSharingViolation_data() {
+        QTest::addColumn<bool>("cancel");
+        QTest::newRow("released") << false;
+        QTest::newRow("cancel-during-retry") << true;
+    }
+    void newExportRetriesSharingViolation() {
+        QFETCH(bool, cancel);
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        const auto target = folder.filePath(QStringLiteral("output.jpg"));
+        HANDLE reader = INVALID_HANDLE_VALUE;
+        const auto cleanup = qScopeGuard([&] {
+            if (reader != INVALID_HANDLE_VALUE) CloseHandle(reader);
+        });
+        int writes = 0, checks = 0;
+        const auto result = ix::writeAtomically(target, false, [&](QIODevice &file) {
+            ++writes;
+            return file.write("export") == 6 ? QString() : file.errorString();
+        }, [&] {
+            ++checks;
+            if (checks == 1) {
+                const auto files = QDir(folder.path()).entryList(QDir::Files | QDir::Hidden);
+                if (files.size() != 1) return QStringLiteral("missing staged file");
+                const auto path = QDir::toNativeSeparators(folder.filePath(files.front()));
+                reader = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+                if (reader == INVALID_HANDLE_VALUE) return QStringLiteral("cannot lock staged file");
+            } else if (reader != INVALID_HANDLE_VALUE) {
+                CloseHandle(reader);
+                reader = INVALID_HANDLE_VALUE;
+                if (cancel) return QStringLiteral("cancelled");
+            }
+            return QString();
+        });
+        QCOMPARE(writes, 1);
+        QVERIFY(checks >= 2);
+        QCOMPARE(result, cancel ? QStringLiteral("cancelled") : QString());
+        QCOMPARE(QFileInfo::exists(target), !cancel);
+        if (!cancel) QCOMPARE(get(target), QByteArray("export"));
+        QCOMPARE(QDir(folder.path()).entryList(QDir::Files | QDir::Hidden).size(), cancel ? 0 : 1);
+    }
+#endif
 #ifdef Q_OS_LINUX
     void crossVolumeMovePublishesCompleteFile() {
         QTemporaryDir sourceFolder, targetFolder(QStringLiteral("/dev/shm/uxzview-move-XXXXXX"));

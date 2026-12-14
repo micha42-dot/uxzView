@@ -74,6 +74,7 @@ class MainWindow : public QMainWindow {
     SaveOptionsDialog *saveOptionsDialog_ = nullptr;
     QString saveOptionsLanguage_;
     QFuture<void> saveFormatsWarmup_;
+    QFuture<void> jpegWarmup_;
     bool saveFormatsWarmupStarted_ = false;
     bool saveUiWarmed_ = false;
     ImageDocument document_;
@@ -215,7 +216,7 @@ class MainWindow : public QMainWindow {
     void fullscreen();
     void commitZoomEdit();
     void startSlideshow(bool showDialog);
-    void updateRecent(const QString &key, const QString &path);
+    static void updateRecent(const QString &key, const QString &path);
     void recentMenu(QMenu *, const QStringList &paths);
     void showError(const QString &error);
     void stopAnimation();
