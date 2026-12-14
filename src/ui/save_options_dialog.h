@@ -2,8 +2,8 @@
 #pragma once
 // Save As compression options, hosted beside or inside the file picker.
 // The main window reuses the controls across saves.
-// The native QFileDialog itself stays per-save (a reused one clobbers the
-// typed file name through its asynchronous directory model).
+// The standalone picker owns its companion across saves. The embedded
+// Wayland picker returns the controls to the main window after each save.
 #include "core/codec_registry.h"
 #include "core/save_options.h"
 #include <QDialog>

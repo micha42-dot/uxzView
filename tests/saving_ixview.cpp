@@ -3,6 +3,7 @@
 #include "core/batch_memory.h"
 #include "core/batch_pipeline.h"
 #include "core/codec_registry.h"
+#include "core/directory_index_service.h"
 #include "core/image_storage.h"
 #include "core/jpegli_encoder.h"
 #include "core/metadata.h"
@@ -206,6 +207,74 @@ class SavingTests : public QObject {
                          .value(QStringLiteral("quality")).toInt(), 38);
         QTRY_COMPARE(settings.value(QStringLiteral("files/saved")).toStringList().mid(0, 2),
                      QStringList({second, first}));
+    }
+    void manualJpegSaveDoesNotQueueBehindOtherJobs() {
+        QSettings().setValue(QStringLiteral("experimental/jpegli"), false);
+        const auto previous = ix::loadSaveOptions("jpeg");
+        const auto restore = qScopeGuard([&] { ix::storeSaveOptions(previous); });
+        ix::storeSaveOptions(ix::defaultSaveOptions("jpeg"));
+        const auto source = temp_.filePath(QStringLiteral("busy-worker.png"));
+        const auto target = temp_.filePath(QStringLiteral("busy-worker.jpg"));
+        QVERIFY(sample().save(source));
+        ix::MainWindow window;
+        window.show();
+        window.openPath(source);
+        QTRY_VERIFY(!window.isBusy() && window.document().path == source);
+        auto *pool = QThreadPool::globalInstance();
+        const int threads = pool->maxThreadCount();
+        pool->setMaxThreadCount(1);
+        QSemaphore started, release;
+        auto job = QtConcurrent::run([&] {
+            started.release();
+            return release.tryAcquire(1, 10000);
+        });
+        const auto cleanup = qScopeGuard([&] {
+            release.release();
+            job.waitForFinished();
+            pool->setMaxThreadCount(threads);
+        });
+        QVERIFY(started.tryAcquire(1, 10000));
+        const auto error = dispatchSave(window, QStringLiteral("saveAs"), target, 45);
+        release.release();
+        QVERIFY2(job.result(), "JPEG export stalled behind an unrelated worker");
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(QImageReader(target).size(), sample().size());
+        QCOMPARE(ix::loadSaveOptions("jpeg").quality, 45);
+        QTRY_COMPARE(QSettings().value(QStringLiteral("save/options/jpeg")).toJsonObject()
+                         .value(QStringLiteral("quality")).toInt(), 45);
+    }
+    void cancelledSaveReplaysDeferredDirectoryChanges() {
+        const auto directory = temp_.filePath(QStringLiteral("save-watch"));
+        QVERIFY(QDir().mkpath(directory));
+        const auto source = QDir(directory).filePath(QStringLiteral("a.png"));
+        const auto added = QDir(directory).filePath(QStringLiteral("b.png"));
+        QVERIFY(sample().save(source));
+        ix::MainWindow window;
+        auto *index = window.findChild<ix::DirectoryIndexService *>();
+        QVERIFY(index);
+        QSignalSpy ready(index, &ix::DirectoryIndexService::ready);
+        window.show();
+        window.openPath(source);
+        QTRY_VERIFY(!window.isBusy() && !ready.isEmpty());
+        ready.clear();
+        QTimer driver;
+        bool seen = false;
+        connect(&driver, &QTimer::timeout, &window, [&] {
+            auto *picker = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            if (!picker) return;
+            driver.stop();
+            seen = true;
+            const auto close = qScopeGuard([&] { picker->reject(); });
+            QVERIFY(sample().save(added));
+            QTest::qWait(350); // Allow the 180 ms directory debounce to fire.
+            QVERIFY(ready.isEmpty());
+        });
+        driver.start(20);
+        window.dispatch(QStringLiteral("saveAs"));
+        QVERIFY(seen);
+        QTRY_VERIFY(!ready.isEmpty());
+        QVERIFY(ready.last().first().value<ix::DirectorySnapshot>().files.contains(added));
+        QCOMPARE(window.document().path, source);
     }
     void deleteNeverRetargetsNewExport() {
         const auto source = temp_.filePath(QStringLiteral("delete-input.png"));
@@ -917,7 +986,12 @@ void SavingTests::repeatedSaveDialogResetsDirectoryAndFormat() {
         driver.start(10);
         window.dispatch(QStringLiteral("saveAs"));
         QVERIFY(!QApplication::activeModalWidget());
-        if (warmed) QVERIFY(!warmed->isVisible());
+        if (warmed) {
+            QVERIFY(!warmed->isVisible());
+            auto *companion = warmed->findChild<ix::SaveOptionsDialog *>();
+            QVERIFY(companion && !companion->isVisible());
+            QCOMPARE(companion->parentWidget(), warmed.data());
+        }
         QCOMPARE(window.document().path, source);
     }
     QCOMPARE(shown, 2);

@@ -271,13 +271,19 @@ MainWindow::MainWindow(QWidget *p, QString cacheRoot)
     animationTimer_.setSingleShot(true);
     animationTimer_.setTimerType(Qt::PreciseTimer);
     gifPool_.setMaxThreadCount(1);
+    savePool_.setMaxThreadCount(1);
     connect(&animationTimer_, &QTimer::timeout, this, &MainWindow::advanceAnimation);
     connect(&hotfolder_, &QFileSystemWatcher::directoryChanged, this, [this] { directoryDebounce_.start(); });
     directoryDebounce_.setSingleShot(true);
     directoryDebounce_.setInterval(180);
     connect(&directoryWatcher_, &QFileSystemWatcher::directoryChanged, this,
             [this] { directoryDebounce_.start(); });
-    connect(&directoryDebounce_, &QTimer::timeout, this, [this] { refreshFiles(true); });
+    connect(&directoryDebounce_, &QTimer::timeout, this, [this] {
+        // A staged file and its final rename can produce separate events.
+        // Scan once after the transaction, including on cancellation.
+        if (activity_.phase() == DocumentActivity::Phase::Saving) refreshAfterSave_ = true;
+        else refreshFiles(true);
+    });
     connect(directoryIndex_, &DirectoryIndexService::failed, this, [this](const QString &error) {
         pendingNavigation_ = 0;
         indexReady_ = true;

@@ -19,6 +19,7 @@
 #include <QSettings>
 #include <QtConcurrent>
 #include <QtWidgets>
+#include <utility>
 namespace ix {
 namespace {
 // A portable profile can be locked by another instance. QSettings::sync()
@@ -155,7 +156,11 @@ SaveOptionsDialog &MainWindow::saveCompanion() {
     const auto language = uiLanguage();
     if (!saveOptionsDialog_ || saveOptionsLanguage_ != language) {
         delete saveOptionsDialog_;
-        saveOptionsDialog_ = new SaveOptionsDialog(registry_, this);
+        // Keep the tool surface attached between exports. Reparenting on
+        // every accept can recreate its native window. Only Wayland uses a
+        // temporary embedded picker and needs the main window as owner.
+        QWidget *owner = savePicker_ ? static_cast<QWidget *>(savePicker_) : this;
+        saveOptionsDialog_ = new SaveOptionsDialog(registry_, owner);
         saveOptionsLanguage_ = language;
     }
     return *saveOptionsDialog_;
@@ -164,7 +169,7 @@ SaveOptionsDialog &MainWindow::saveCompanion() {
 void MainWindow::startSaveFormatsWarmup() {
     if (saveFormatsWarmupStarted_) return;
     saveFormatsWarmupStarted_ = true;
-    saveFormatsWarmup_ = QtConcurrent::run([] {
+    saveFormatsWarmup_ = QtConcurrent::run(&savePool_, [] {
         const bool trace = qEnvironmentVariableIntValue("IX_PROFILE_SAVE") != 0;
         QElapsedTimer elapsed;
         if (trace) elapsed.start();
@@ -240,6 +245,10 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
     refreshState();
     auto release = qScopeGuard([this] {
         activity_.finish();
+        if (std::exchange(refreshAfterSave_, false)) {
+            directoryDebounce_.stop();
+            refreshFiles(true);
+        }
         refreshState();
     });
     if (!selection && !forceDialog && !document_.modified && !document_.path.isEmpty() &&
@@ -481,7 +490,7 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
     QProgressDialog progress(IX_TEXT("Bild wird gespeichert …"), IX_TEXT("Abbrechen"), 0, 0, this);
     progress.setWindowModality(Qt::ApplicationModal);
     QFutureWatcher<SavePreflight> preflight;
-    preflight.setFuture(QtConcurrent::run([path, selection, targetPath,
+    preflight.setFuture(QtConcurrent::run(&savePool_, [path, selection, targetPath,
                                            source = document_.path, checkAlpha, pixels = output.pixels] {
         return SavePreflight{QFileInfo::exists(path) ? imageFileKey(path) : QString(),
                              !selection && (source.isEmpty() || QFileInfo(targetPath).dir() == QFileInfo(source).dir()),
@@ -552,7 +561,7 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
     connect(&progress, &QProgressDialog::canceled, &progress, [cancelSave] { cancelSave->store(true); });
     QFutureWatcher<DocumentSaveResult> watcher;
     connect(&watcher, &QFutureWatcherBase::finished, &progress, &QProgressDialog::accept);
-    watcher.setFuture(QtConcurrent::run([=]() mutable {
+    watcher.setFuture(QtConcurrent::run(&savePool_, [=]() mutable {
         try {
             // The preflight already checked every alpha sample. Avoid a
             // second full scan of opaque images in the Qt JPEG writer.

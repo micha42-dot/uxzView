@@ -73,11 +73,14 @@ class MainWindow : public QMainWindow {
     QFileDialog *savePicker_ = nullptr;
     SaveOptionsDialog *saveOptionsDialog_ = nullptr;
     QString saveOptionsLanguage_;
+    // Keep interactive exports independent of queued library and batch jobs.
+    QThreadPool savePool_;
     QFuture<void> saveFormatsWarmup_;
     QFuture<void> jpegWarmup_;
     bool saveUiPending_ = false;
     bool saveFormatsWarmupStarted_ = false;
     bool saveUiWarmed_ = false;
+    bool refreshAfterSave_ = false;
     ImageDocument document_;
     ImageView *view_;
     QToolBar *toolbar_ = nullptr;
