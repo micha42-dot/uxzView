@@ -7,6 +7,7 @@
 #include "core/extension_storage.h"
 #include "core/localization.h"
 #include "core/plugin_store.h"
+#include "core/preview_service.h"
 #include "ui/application.h"
 #include "ui/appearance.h"
 #include "ui/interface_language.h"
@@ -20,6 +21,7 @@
 #include <QDebug>
 #include <QFile>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QImageWriter>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -46,6 +48,12 @@ int main(int argc, char **argv) {
               (now - previousStage) / 1e6, now / 1e6);
         previousStage = now;
     };
+#ifdef Q_OS_WIN
+    // The viewer uses Fusion. Avoid loading the Windows style DLL only
+    // to replace it during theme setup, before any window is created.
+    if (!qEnvironmentVariableIsSet("QT_STYLE_OVERRIDE"))
+        QApplication::setStyle(QStringLiteral("Fusion"));
+#endif
     ix::Application app(argc, argv);
     startupStage("application");
     QCoreApplication::setOrganizationName(QStringLiteral("IxView"));
@@ -88,10 +96,19 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (parser.isSet(QStringLiteral("probe-writers"))) {
-        QJsonArray formats;
+        QJsonArray formats, readers, keys;
         for (const auto &format : QImageWriter::supportedImageFormats())
             formats.append(QString::fromLatin1(format));
+        for (const auto &format : QImageReader::supportedImageFormats())
+            readers.append(QString::fromLatin1(format));
+        // Navigation uses the declared keys, including aliases. The format
+        // information dialog reports the actual read/write capabilities.
+        for (const auto &plugin : ix::PluginStore::builtins())
+            for (const auto &key : plugin.toObject().value(QStringLiteral("formats")).toArray())
+                keys.append(key);
         const QJsonObject result{{QStringLiteral("qt"), QString::fromLatin1(qVersion())},
+                                 {QStringLiteral("readers"), readers},
+                                 {QStringLiteral("pluginKeys"), keys},
                                  {QStringLiteral("writers"), formats}};
         QTextStream(stdout) << QJsonDocument(result).toJson(QJsonDocument::Compact) << Qt::endl;
         return 0;
@@ -202,18 +219,28 @@ int main(int argc, char **argv) {
     // Process-wide collation stays fixed once workers exist. Interface widgets
     // use their own locale for subsequent live language changes.
     QLocale::setDefault(ix::uiLocale());
-#ifndef Q_OS_WIN
     // The command-line image can be decoded while the window is still being
     // built. The open below then joins that decode instead of reading and
     // decoding the same file twice. Started after the language check because
     // showHelp() exits without unwinding, which would let a speculative decode
     // run through static destruction.
-    if (!parser.positionalArguments().isEmpty())
-        ix::prewarmImage(QFileInfo(parser.positionalArguments().first()).absoluteFilePath());
+    const auto arguments = parser.positionalArguments();
+    if (!arguments.isEmpty()) {
+        const QSettings settings;
+        ix::ImageLoadCache::configure(settings.value(QStringLiteral("performance/imageCacheMiB"), 192).toInt(),
+                                      settings.value(QStringLiteral("performance/previewCacheMiB"), 16).toInt(),
+                                      settings.value(QStringLiteral("performance/rawPreview"), true).toBool());
+#ifdef Q_OS_WIN
+        // Qt factory discovery competes with the first window on Windows.
+        // Start only bounded, direct libjpeg-turbo decodes before show().
+        ix::prewarmImage(QFileInfo(arguments.first()).absoluteFilePath(), true);
+#else
+        ix::prewarmImage(QFileInfo(arguments.first()).absoluteFilePath());
+#endif
+    }
     // Joined on every exit path below, including a failing window constructor: a
     // speculative decode must not outlive the caches and plugins it writes into.
-    const auto joinPrewarm = qScopeGuard([] { ix::finishPrewarm(); });
-#endif
+    const auto joinPrewarm = qScopeGuard([&] { if (!arguments.isEmpty()) ix::finishPrewarm(); });
     ix::applyInterfaceLanguage(language);
     startupStage("language");
     ix::applyInterfaceTheme(QSettings().value(QStringLiteral("ui/theme"), QStringLiteral("system")).toString());
@@ -228,8 +255,8 @@ int main(int argc, char **argv) {
     // On Windows the first image reader can hold Qt's global factory lock
     // while scanning format DLLs. Show the window and its icons before the
     // command-line open starts that scan.
-    if (!parser.positionalArguments().isEmpty())
-        window.openPath(parser.positionalArguments().first());
+    if (!arguments.isEmpty())
+        window.openPath(arguments.first());
     startupStage("open-request");
     const auto swapRoot = QDir(ix::AppStorage::cacheRoot()).filePath(QStringLiteral("swap"));
     (void)QtConcurrent::run([swapRoot] { ix::cleanupStaleImageStorage(swapRoot); });

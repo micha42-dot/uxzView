@@ -28,6 +28,13 @@ IxView-data/
   location.json
 ```
 
+If another instance holds the settings lock when the viewer exits, a
+`IxView.ini.pending-*.ini` file beside the main INI file preserves the pending
+export options, window placement and recent paths. The viewer merges these
+on the next launch with an unlocked profile. A newer format preference in
+the main profile takes precedence. Keep these files with the profile and
+treat them as private because they can contain file names.
+
 On Windows, start `uxzView.exe` in the package root. The viewer and its DLLs are in `bin`, while `tools`, `portable.mode` and `IxView-data` live in the package root. On macOS, those three entries live beside `uxzView.app`. On Linux, they live beside the actual executable. Existing profile identifiers carry across these layouts.
 
 Close üxzView, then move or copy the application **together with** `portable.mode` and the complete `IxView-data` and `tools` folders. Keep `location.json`: it lets üxzView update references to files inside the old application folder, including recent images carried with the folder. External image paths stay external.

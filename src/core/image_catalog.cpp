@@ -2,6 +2,7 @@
 #include "app_storage.h"
 #include "image_catalog.h"
 #include "file_operations.h"
+#include "file_revision.h"
 #include "json_storage.h"
 #include "metadata.h"
 #include "preview_service.h"
@@ -22,6 +23,30 @@ namespace {
 QMutex catalogMutex;
 QString key(const QString &path) {
     return QFileInfo(path).absoluteFilePath();
+}
+QString annotationIdentity(const QJsonObject &record) {
+    return record.value(QStringLiteral("annotationId")).toString(
+        imageFileIdentity(record.value(QStringLiteral("stamp")).toString()));
+}
+QJsonObject currentRecord(QJsonObject record, const QString &path) {
+    if (record.isEmpty()) return {};
+    const auto revision = imageFileKey(path);
+    const auto stamp = record.value(QStringLiteral("stamp")).toString();
+    const auto id = annotationIdentity(record);
+    const auto current = imageFileIdentity(revision);
+    if (!stamp.isEmpty() && stamp != revision) {
+        record.remove(QStringLiteral("metadataText"));
+        record.remove(QStringLiteral("width"));
+        record.remove(QStringLiteral("height"));
+    }
+    // Hide ambiguous annotations only in the snapshot. Returning the original
+    // file to this path recovers the annotation until the user replaces it.
+    if (!id.isEmpty() && !current.isEmpty() && id != current &&
+        (record.value(QStringLiteral("rating")).toInt() || !record.value(QStringLiteral("color")).toString().isEmpty())) {
+        record.insert(QStringLiteral("previousRating"), record.take(QStringLiteral("rating")));
+        record.insert(QStringLiteral("previousColor"), record.take(QStringLiteral("color")));
+    }
+    return record;
 }
 bool validColor(const QString &color) {
     return QStringList{QString(),
@@ -61,8 +86,35 @@ QJsonObject ImageCatalog::records(QString *error) const {
     return read(error);
 }
 QJsonObject ImageCatalog::record(const QString &path) const {
+    return currentRecord(records().value(key(path)).toObject(), path);
+}
+QJsonObject ImageCatalog::currentRecords(const QStringList &paths, QString *error) const {
+    const auto all = records(error);
+    if (all.isEmpty()) return {};
+    QJsonObject snapshot;
+    for (const auto &path : paths) {
+        const auto absolute = key(path);
+        const auto value = all.value(absolute).toObject();
+        if (!value.isEmpty()) snapshot.insert(absolute, currentRecord(value, absolute));
+    }
+    return snapshot;
+}
+QString ImageCatalog::rebindAfterSave(const QString &path, const QString &before, const QString &after) {
+    const auto oldId = imageFileIdentity(before), newId = imageFileIdentity(after);
+    if (oldId.isEmpty() || newId.isEmpty() || oldId == newId || !QFileInfo::exists(file_)) return {};
     QMutexLocker guard(&catalogMutex);
-    return read().value(key(path)).toObject();
+    QLockFile lock(file_ + QStringLiteral(".lock"));
+    // This housekeeping task shares the file-preference queue. A locked
+    // catalog leaves the old annotation available for review on reopening.
+    if (!lock.tryLock(100)) return QStringLiteral("Bildkatalog ist belegt.");
+    QString error;
+    auto all = read(&error);
+    if (!error.isEmpty()) return error;
+    auto record = all.value(key(path)).toObject();
+    if (!record.contains(QStringLiteral("rating")) || annotationIdentity(record) != oldId) return {};
+    record.insert(QStringLiteral("annotationId"), newId);
+    all.insert(key(path), record);
+    return write(all);
 }
 QString ImageCatalog::setAnnotation(const QString &path, int rating, const QString &color) {
     return setAnnotations({path}, rating, color);
@@ -82,8 +134,10 @@ QString ImageCatalog::setAnnotations(const QStringList &paths, int rating, const
     bool changed = false;
     for (const auto &path : paths) {
         auto r = object.value(key(path)).toObject();
+        const auto id = imageFileIdentity(imageFileKey(path));
         if (r.value(QStringLiteral("rating")) == QJsonValue(rating) &&
-            r.value(QStringLiteral("color")) == QJsonValue(color)) continue;
+            r.value(QStringLiteral("color")) == QJsonValue(color) && annotationIdentity(r) == id) continue;
+        r.insert(QStringLiteral("annotationId"), id);
         r.insert(QStringLiteral("rating"), rating);
         r.insert(QStringLiteral("color"), color);
         object.insert(key(path), r);
@@ -145,7 +199,7 @@ QString ImageCatalog::relocate(const QList<QPair<QString, QString>> &moves) {
 }
 QStringList ImageCatalog::search(const QStringList &files, const QString &text, int minimum,
                                  const QString &color) const {
-    const auto all = records();
+    const auto all = currentRecords(files);
     QStringList result;
     const auto terms = text.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
     for (const auto &path : files) {
@@ -215,6 +269,12 @@ QString ImageCatalog::index(const QStringList &files, const std::atomic_bool &ca
         const auto data = it.value().toObject();
         if (imageFileKey(it.key()) != data.value(QStringLiteral("stamp")).toString()) continue;
         auto r = all.value(it.key()).toObject();
+        // Migrate old indexed annotations before replacing the old stamp.
+        if (r.contains(QStringLiteral("rating")) && !r.contains(QStringLiteral("annotationId"))) {
+            auto id = annotationIdentity(r);
+            if (id.isEmpty()) id = imageFileIdentity(data.value(QStringLiteral("stamp")).toString());
+            r.insert(QStringLiteral("annotationId"), id);
+        }
         for (auto p = data.begin(); p != data.end(); ++p)
             r.insert(p.key(), p.value());
         all.insert(it.key(), r);

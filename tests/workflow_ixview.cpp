@@ -481,7 +481,7 @@ class WorkflowTests : public QObject {
         auto *zoom = window.findChild<QAction *>(QStringLiteral("smooth")); QVERIFY(zoom);
         auto *fit = window.findChild<QAction *>(QStringLiteral("smoothFit")); QVERIFY(fit);
         QCOMPARE(zoom->isChecked(),legacy); QCOMPARE(fit->isChecked(),legacy);
-        QCOMPARE(settings.value(QStringLiteral("view/smoothFit")).toBool(),legacy);
+        QVERIFY(!settings.contains(QStringLiteral("view/smoothFit")));
         view->setSmooth(false); const auto nearestFit = view->screenshot();
         view->setSmooth(true); const auto smoothFit = view->screenshot();
         QVERIFY(nearestFit != smoothFit);

@@ -14,6 +14,7 @@
 #include "core/file_operations.h"
 #include "core/image_catalog.h"
 #include "core/image_loading.h"
+#include "core/turbojpeg_codec.h"
 #include "core/jpeg_transform.h"
 #include "core/localization.h"
 #include "core/metadata.h"
@@ -763,6 +764,29 @@ class IxTests : public QObject {
         // reading and decoding the file a second time.
         QCOMPARE(ix::ImageLoadCache::read(ix::CodecRegistry(), path).document.pixels.pixelColor(0, 0),
                  QColor(Qt::red));
+    }
+    void directStartupPrewarmOnlyCachesPlainJpegs() {
+        ix::ImageLoadCache::configure(128, 16, true);
+        ix::ImageLoadCache::clear();
+        const auto path = dir(QStringLiteral("startup.jpg"));
+        QImage image(320, 240, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        QVERIFY(image.save(path));
+        QVERIFY(!ix::TurboJpegCodec::canPrewarm(path, 1024));
+        QVERIFY(ix::TurboJpegCodec::canPrewarm(path, 320 * 240 * 4));
+        ix::prewarmImage(path, true);
+        const auto join = qScopeGuard([] { ix::finishPrewarm(); });
+        QTRY_VERIFY_WITH_TIMEOUT(ix::ImageLoadCache::hasDocument(path), 15000);
+        ix::finishPrewarm();
+        image.setText(QStringLiteral("Author"), QStringLiteral("Retain with the Qt decoder"));
+        QVERIFY(image.save(path));
+        QVERIFY(!ix::TurboJpegCodec::canPrewarm(path, 320 * 240 * 4));
+        ix::ImageLoadCache::clear();
+        ix::prewarmImage(path, true);
+        ix::finishPrewarm();
+        QVERIFY(!ix::ImageLoadCache::hasDocument(path));
+        const auto document = ix::ImageLoadCache::read(ix::CodecRegistry(), path).document;
+        QCOMPARE(document.pixels.text(QStringLiteral("Author")), QStringLiteral("Retain with the Qt decoder"));
     }
     void joinsAConcurrentDecodeOfTheSameFile() {
         ix::ImageLoadCache::configure(128, 16, true);
@@ -2492,6 +2516,31 @@ class IxTests : public QObject {
         QCOMPARE(table->model()->columnCount(), 4);
         QCOMPARE(table->model()->data(table->model()->index(0, 3)).toString(), ix::localized(QStringLiteral("Fertig")));
         dialog.grab().save(QStringLiteral(IX_TEST_OUTPUT "/pipeline.png"));
+    }
+    void catalogDoesNotTransferRatingsToUnrelatedReplacements() {
+        const auto path = dir(QStringLiteral("catalog-replaced.png"));
+        const auto moved = dir(QStringLiteral("catalog-moved.png"));
+        ix::ImageCatalog catalog(dir(QStringLiteral("replacement-catalog.json")));
+        QVERIFY(pattern(80, 60).save(path));
+        const auto original = ix::imageFileKey(path);
+        if (ix::imageFileIdentity(original).isEmpty()) QSKIP("No native file identity");
+        QVERIFY(catalog.setAnnotation(path, 5, QStringLiteral("red")).isEmpty());
+        std::atomic_bool cancel = false;
+        QVERIFY(catalog.index({path}, cancel).isEmpty());
+        QVERIFY(QFile::rename(path, moved));
+        QVERIFY(pattern(17, 13).save(path));
+        QVERIFY(catalog.search({path}, QStringLiteral("80x60")).isEmpty());
+        QVERIFY(catalog.search({path}, {}, 5).isEmpty());
+        QVERIFY(catalog.index({path}, cancel).isEmpty());
+        QCOMPARE(catalog.record(path).value(QStringLiteral("previousRating")).toInt(), 5);
+        QVERIFY(catalog.search({path}, {}, 0, QStringLiteral("red")).isEmpty());
+        QVERIFY(catalog.setAnnotation(path, 5, QStringLiteral("red")).isEmpty());
+        QCOMPARE(catalog.search({path}, {}, 5), QStringList{path});
+        const auto before = ix::imageFileKey(path);
+        QVERIFY(QFile::remove(path));
+        QVERIFY(QFile::rename(moved, path));
+        QVERIFY(catalog.rebindAfterSave(path, before, ix::imageFileKey(path)).isEmpty());
+        QCOMPARE(catalog.search({path}, {}, 5), QStringList{path});
     }
     void catalogAnnotationsIndexSearchAndCorruption() {
         auto source = dir(QStringLiteral("catalog-landscape.png"));

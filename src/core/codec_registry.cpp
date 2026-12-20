@@ -94,6 +94,7 @@ QString backend(const QByteArray &f) {
 QByteArray normalized(QByteArray f) {
     return canonicalSaveFormat(std::move(f));
 }
+QList<QByteArray> installedFormats(const QString &field);
 class QtCodec final : public ImageCodec {
   public:
     bool accepts(const QString &) const override {
@@ -249,9 +250,14 @@ class QtCodec final : public ImageCodec {
                             QStringLiteral("jpeg"), QStringLiteral("png"), QStringLiteral("pbm"),
                             QStringLiteral("pgm"),  QStringLiteral("ppm"), QStringLiteral("xbm"),
                             QStringLiteral("xpm")};
-            for (auto plugin : PluginStore::builtins())
-                for (auto format : plugin.toObject().value(QStringLiteral("formats")).toArray())
-                    out.append(format.toString());
+            const auto cached = installedFormats(QStringLiteral("pluginKeys"));
+            if (cached.isEmpty()) {
+                for (auto plugin : PluginStore::builtins())
+                    for (auto format : plugin.toObject().value(QStringLiteral("formats")).toArray())
+                        out.append(format.toString());
+            } else {
+                for (const auto &key : cached) out.append(QString::fromLatin1(key));
+            }
             out.removeDuplicates();
             return out;
         }();
@@ -264,7 +270,9 @@ class QtCodec final : public ImageCodec {
     QList<FormatCapability> capabilities() const override {
         static const QList<FormatCapability> cached = [] {
             QMap<QByteArray, FormatCapability> formats;
-            for (const auto &ext : QImageReader::supportedImageFormats()) {
+            auto readers = installedFormats(QStringLiteral("readers"));
+            if (readers.isEmpty()) readers = QImageReader::supportedImageFormats();
+            for (const auto &ext : readers) {
                 auto key = normalized(ext);
                 if (key == "pdf") continue; // The bounded PDF codec owns this capability.
                 auto &f = formats[key];
@@ -331,7 +339,7 @@ ImageResult CodecRegistry::read(const QString &p, int page) const {
     return {{}, IX_TEXT("Kein passender Decoder gefunden.")};
 }
 namespace {
-QList<QByteArray> installedWriters() {
+QList<QByteArray> installedFormats(const QString &field) {
 #ifdef Q_OS_WIN
     // The Windows bundle probes its own plugins during deployment. A custom
     // plugin search path or a changed installation needs a fresh Qt probe.
@@ -347,25 +355,28 @@ QList<QByteArray> installedWriters() {
     for (const auto &entry : folder.entryInfoList({QStringLiteral("*.dll")}, QDir::Files))
         plugins.insert(entry.fileName(), entry.size());
     if (plugins.isEmpty() || plugins != cache.value(QStringLiteral("plugins")).toObject()) return {};
-    QList<QByteArray> writers;
-    for (const auto &entry : cache.value(QStringLiteral("writers")).toArray()) {
+    QList<QByteArray> formats;
+    for (const auto &entry : cache.value(field).toArray()) {
         const auto key = entry.toString().toLatin1();
         if (key.isEmpty() || key.size() > 32 || !std::all_of(key.cbegin(), key.cend(), [](char c) {
             return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
         })) return {};
-        writers.append(key);
+        formats.append(key);
     }
     // Detect a truncated or edited list even if the plugin inventory matches.
-    const auto digest = QCryptographicHash::hash(writers.join('\n'), QCryptographicHash::Sha256).toHex();
-    if (cache.value(QStringLiteral("writersSha256")).toString().toLatin1() == digest &&
-        writers.contains("jpeg") && writers.contains("png")) return writers;
+    const auto digest = QCryptographicHash::hash(formats.join('\n'), QCryptographicHash::Sha256).toHex();
+    if (cache.value(field + QStringLiteral("Sha256")).toString().toLatin1() == digest &&
+        formats.contains("jpeg") && (field == QStringLiteral("pluginKeys") || formats.contains("png")))
+        return formats;
+#else
+    Q_UNUSED(field);
 #endif
     return {};
 }
 } // namespace
 const QList<QByteArray> &CodecRegistry::writableExtensions() {
     static const auto writers = [] {
-        auto formats = installedWriters();
+        auto formats = installedFormats(QStringLiteral("writers"));
         if (formats.isEmpty()) formats = QImageWriter::supportedImageFormats();
         formats.removeIf([](const QByteArray &extension) {
             const auto format = normalized(extension);
@@ -500,21 +511,15 @@ CodecRegistry::PreparedEncode CodecRegistry::prepareEncodePixels(const QImage &p
     error = checkEncodeLimits(pixels, format, streaming, jpegli);
     if (!error.isEmpty())
         return {};
-    QImage output = pixels;
-    if (!encode.keepIcc && hasColorProfile(output)) {
-        // Changing metadata on a shared QImage detaches its entire buffer.
-        // The read-only header borrows pixels from `pixels` for this encode.
-        output = QImage(pixels.constBits(), pixels.width(), pixels.height(), pixels.bytesPerLine(), pixels.format());
-        if (output.isNull()) {
-            error = IX_TEXT("Speicher nicht verfügbar.");
-            return {};
-        }
-        if (pixels.colorCount() > 0)
-            output.setColorTable(pixels.colorTable());
-        inheritImageProperties(pixels, output);
-        output.setColorSpace(QColorSpace());
-        output.setDevicePixelRatio(pixels.devicePixelRatio());
-        output.setOffset(pixels.offset());
+    // Qt exposes PNG XMP as ordinary text. Filter it before any writer,
+    // including size probes and formats without an XMP retention control.
+    const bool tags = metadataWritable(format);
+    const ImagePropertyFilter filter{tags && encode.keepExif, tags && encode.keepIptc,
+                                     tags && encode.keepXmp, encode.keepIcc};
+    QImage output = filter.apply(pixels);
+    if (output.isNull()) {
+        error = IX_TEXT("Speicher nicht verfügbar.");
+        return {};
     }
     // alphaWhite != 0 (legacy default) flattens transparency onto white for
     // formats without alpha. alphaWhite == 0 skips compositing.
@@ -608,12 +613,9 @@ QString CodecRegistry::encodeImagePrepared(const ImageDocument &document, const 
         encodeError = writeJpegli(*destination, output, quality,
                                   JpegliOptions{encode.progressive, encode.noSubsampling,
                                                 encode.alphaWhite != 0});
+    } else if (format == "jpeg") {
+        encodeError = writeQtJpeg(*destination, output, writer.quality(), encode.progressive);
     } else {
-        // Qt's JPEG plugin has no subsampling switch; the progressive flag is
-        // still honoured so a profile written while jpegli was enabled does
-        // not silently lose it.
-        if (format == "jpeg")
-            writer.setProgressiveScanWrite(encode.progressive);
         encodeError = writer.write(output) ? QString() : writer.errorString();
     }
     if (!encodeError.isEmpty() || !attach)

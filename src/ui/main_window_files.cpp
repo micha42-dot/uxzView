@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/file_operations.h"
+#include "core/image_catalog.h"
 #include "core/image_storage.h"
+#include "core/image_export_policy.h"
 #include "core/localization.h"
 #include "core/metadata.h"
 #include "core/preview_service.h"
@@ -11,6 +13,7 @@
 #include "save_options_dialog.h"
 #include "core/jpegli_encoder.h"
 #include "worker_wait.h"
+#include <QApplicationStatic>
 #include <QElapsedTimer>
 #include <QLockFile>
 #include <QScreen>
@@ -33,6 +36,7 @@ class FilePreferences final : public QObject {
     QStringList opened_, saved_;
     QHash<QByteArray, SaveOptions> options_;
     std::optional<QPoint> position_;
+    QByteArray geometry_;
 
     static void prepend(QStringList &paths, const QString &path) {
         paths.removeAll(path);
@@ -47,28 +51,7 @@ class FilePreferences final : public QObject {
         if (list != previous) settings.setValue(key, list);
         paths.clear();
     }
-    void flush() {
-        if (opened_.isEmpty() && saved_.isEmpty() && options_.isEmpty() && !position_) return;
-        QSettings settings;
-#ifdef Q_OS_WIN
-        const bool fileBased = settings.format() == QSettings::IniFormat;
-#else
-        const bool fileBased = true;
-#endif
-        if (fileBased) {
-            const auto path = settings.fileName() + QStringLiteral(".lock");
-            // Let QLockFile handle stale locks. Release the probe before Qt
-            // takes its own lock for the atomic settings update.
-            if (QFileInfo::exists(path)) {
-                QLockFile lock(path);
-                if (!lock.tryLock()) {
-                    QMetaObject::invokeMethod(this, [this] {
-                        if (!retry_.isActive()) retry_.start();
-                    }, Qt::QueuedConnection);
-                    return;
-                }
-            }
-        }
+    void writePending(QSettings &settings) {
         if (!opened_.isEmpty()) {
             const auto key = QStringLiteral("files/directory");
             const auto directory = QFileInfo(opened_.first()).absolutePath();
@@ -82,6 +65,53 @@ class FilePreferences final : public QObject {
             settings.setValue(QStringLiteral("save/companionPos"), *position_);
             position_.reset();
         }
+        if (!geometry_.isEmpty()) {
+            if (settings.value(QStringLiteral("window/rememberGeometry"), true).toBool())
+                settings.setValue(QStringLiteral("window/geometry"), geometry_);
+            geometry_.clear();
+        }
+    }
+    void flush(bool quitting = false) {
+        if (opened_.isEmpty() && saved_.isEmpty() && options_.isEmpty() && !position_ && geometry_.isEmpty()) return;
+        QSettings settings;
+#ifdef Q_OS_WIN
+        const bool fileBased = settings.format() == QSettings::IniFormat;
+#else
+        const bool fileBased = true;
+#endif
+        if (fileBased) {
+            const auto path = settings.fileName() + QStringLiteral(".lock");
+            // Let QLockFile handle stale locks. Release the probe before Qt
+            // takes its own lock for the atomic settings update.
+            if (QFileInfo::exists(path)) {
+                QLockFile lock(path);
+                if (!lock.tryLock()) {
+                    if (quitting) {
+                        // The retry timer cannot run after aboutToQuit. Store a
+                        // separate delta per process, beside this profile only.
+                        QSettings deferred(settings.fileName() + QStringLiteral(".pending-%1.ini")
+                                           .arg(QUuid::createUuid().toString(QUuid::Id128)), QSettings::IniFormat);
+                        deferred.setFallbacksEnabled(false);
+                        deferred.setValue(QStringLiteral("schema"), 1);
+                        for (const auto &option : std::as_const(options_)) {
+                            const auto key = QStringLiteral("save/options/") + QString::fromLatin1(option.format);
+                            deferred.setValue(key, option.toJson());
+                            deferred.setValue(QStringLiteral("base/") + key, settings.value(key).toJsonObject());
+                        }
+                        writePending(deferred);
+                        deferred.sync();
+                        if (deferred.status() != QSettings::NoError)
+                            qWarning("Could not preserve pending file preferences");
+                        return;
+                    }
+                    QMetaObject::invokeMethod(this, [this] {
+                        if (!retry_.isActive()) retry_.start();
+                    }, Qt::QueuedConnection);
+                    return;
+                }
+            }
+        }
+        writePending(settings);
     }
     FilePreferences() : QObject(qApp) {
         pool_.setMaxThreadCount(1);
@@ -92,11 +122,47 @@ class FilePreferences final : public QObject {
             // A lock may have cleared since the last retry. Drain queued
             // work while the application and its settings are still alive.
             retry_.stop();
-            pool_.start([this] { flush(); });
+            pool_.start([this] { flush(true); });
             pool_.waitForDone();
         });
     }
 public:
+    static void recover(QSettings &settings) {
+#ifdef Q_OS_WIN
+        if (settings.format() != QSettings::IniFormat) return;
+#endif
+        const QFileInfo profile(settings.fileName());
+        const auto files = profile.dir().entryInfoList({profile.fileName() + QStringLiteral(".pending-*.ini")},
+            QDir::Files | QDir::NoSymLinks, QDir::Time);
+        if (files.isEmpty() || QFileInfo::exists(settings.fileName() + QStringLiteral(".lock"))) return;
+        // Most recent delta wins. Never replace a newer choice made by a
+        // different process while the profile was locked.
+        QSet<QString> restored;
+        for (const auto &file : files) {
+            QLockFile claim(file.filePath() + QStringLiteral(".recover"));
+            if (!claim.tryLock()) continue;
+            QSettings delta(file.filePath(), QSettings::IniFormat);
+            delta.setFallbacksEnabled(false);
+            if (delta.value(QStringLiteral("schema")).toInt() != 1 || delta.status() != QSettings::NoError)
+                continue;
+            for (const auto &key : delta.allKeys()) {
+                if (key == QStringLiteral("files/saved") || key == QStringLiteral("files/recent")) {
+                    auto paths = delta.value(key).toStringList();
+                    merge(settings, key, paths);
+                } else if (!restored.contains(key)) {
+                    if (key.startsWith(QStringLiteral("save/options/"))) {
+                        if (settings.value(key).toJsonObject() != delta.value(QStringLiteral("base/") + key).toJsonObject())
+                            continue;
+                    } else if (key != QStringLiteral("files/directory") && key != QStringLiteral("save/companionPos") &&
+                               key != QStringLiteral("window/geometry")) continue;
+                    settings.setValue(key, delta.value(key));
+                    restored.insert(key);
+                }
+            }
+            settings.sync();
+            if (settings.status() == QSettings::NoError) QFile::remove(file.filePath());
+        }
+    }
     ~FilePreferences() override { pool_.waitForDone(); }
     static FilePreferences &instance() {
         Q_ASSERT(QThread::currentThread() == qApp->thread());
@@ -106,6 +172,15 @@ public:
     }
     void opened(const QString &path) {
         pool_.start([this, path] { prepend(opened_, path); flush(); });
+    }
+    void geometry(const QByteArray &value) {
+        pool_.start([this, value] { geometry_ = value; flush(); });
+    }
+    void rebindRating(const QString &path, const QString &before, const QString &after) {
+        pool_.start([path, before, after] {
+            const auto error = ImageCatalog().rebindAfterSave(path, before, after);
+            if (!error.isEmpty()) qWarning().noquote() << error;
+        });
     }
     void saved(const QString &path, const std::optional<SaveOptions> &options,
                const std::optional<QPoint> &position) {
@@ -125,6 +200,20 @@ void applySource(ImageDocument &document, const ImageFileState &source) {
     document.fileBytes = source.bytes;
 }
 
+#ifdef Q_OS_WIN
+// The Qt widget picker otherwise queries the Windows shell for the icon
+// and type of every entry as directory batches arrive on the UI thread.
+class SaveFileIcons final : public QFileIconProvider {
+    const QIcon file_ = QApplication::style()->standardIcon(QStyle::SP_FileIcon);
+    const QIcon folder_ = QApplication::style()->standardIcon(QStyle::SP_DirIcon);
+public:
+    QIcon icon(const QFileInfo &info) const override { return info.isDir() ? folder_ : file_; }
+    QString type(const QFileInfo &info) const override {
+        return info.isDir() || info.suffix().isEmpty() ? QFileIconProvider::type(info) : info.suffix().toUpper();
+    }
+};
+Q_APPLICATION_STATIC(SaveFileIcons, saveFileIcons)
+#endif
 void configureSavePicker(QFileDialog &picker, bool wayland) {
     auto options = QFileDialog::Options(QFileDialog::DontConfirmOverwrite | QFileDialog::DontUseCustomDirectoryIcons);
     if (wayland) {
@@ -134,11 +223,22 @@ void configureSavePicker(QFileDialog &picker, bool wayland) {
     picker.setOptions(options);
     picker.setAcceptMode(QFileDialog::AcceptSave);
     picker.setFileMode(QFileDialog::AnyFile);
+#ifdef Q_OS_WIN
+    if (picker.findChild<QFileSystemModel *>())
+        picker.setIconProvider(saveFileIcons());
+#endif
 }
 
 } // namespace
 void MainWindow::rememberOpenedFile(const QString &path) {
     FilePreferences::instance().opened(path);
+}
+void MainWindow::rememberWindowGeometry(const QByteArray &geometry) {
+    FilePreferences::instance().geometry(geometry);
+}
+void MainWindow::recoverFilePreferences() {
+    QSettings settings;
+    FilePreferences::recover(settings);
 }
 QFileDialog &MainWindow::savePicker() {
     if (!savePicker_) {
@@ -207,16 +307,22 @@ void MainWindow::warmSaveUi() {
         ready->setFuture(jpegWarmup_);
         return;
     }
-    saveUiWarmed_ = true;
     const bool trace = qEnvironmentVariableIntValue("IX_PROFILE_SAVE") != 0;
     QElapsedTimer elapsed;
     if (trace) elapsed.start();
+    const bool wayland = QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
+    if (!wayland && !savePicker_) {
+        savePicker().ensurePolished();
+        if (trace) qInfo("ix-save picker warmup %.3f ms", elapsed.nsecsElapsed() / 1e6);
+        // Give input and paint events a turn before building the companion.
+        // An explicit Save in between uses the picker immediately.
+        QTimer::singleShot(0, this, &MainWindow::warmSaveUi);
+        return;
+    }
+    saveUiWarmed_ = true;
     const auto log = qScopeGuard([&] {
         if (trace) qInfo("ix-save dialog warmup %.3f ms", elapsed.nsecsElapsed() / 1e6);
     });
-    const bool wayland = QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
-    if (!wayland && !savePicker_)
-        savePicker().ensurePolished();
     if (saveOptionsDialog_ || !QSettings().value(QStringLiteral("save/companion"), true).toBool())
         return;
     auto &companion = saveCompanion();
@@ -469,9 +575,28 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
             showError(IX_TEXT("Ungültiger Dateiname."));
             return false;
         }
-        if (saveOptions.format != target.format.id)
-            saveOptions = loadSaveOptions(target.format.id);
-        else if (companion)
+        if (!companion && previous.id != saveOptions.format)
+            saveOptions = loadSaveOptions(previous.id);
+        if (saveOptions.format != target.format.id) {
+            auto actual = loadSaveOptions(target.format.id);
+            // Typed extensions take precedence, but cannot undo a privacy
+            // choice or discard a promised upper bound.
+            actual.keepExif &= saveOptions.keepExif;
+            actual.keepIptc &= saveOptions.keepIptc;
+            actual.keepXmp &= saveOptions.keepXmp;
+            actual.keepIcc &= saveOptions.keepIcc;
+            if (saveOptions.targetSizeEnabled && saveOptions.strictTargetSize &&
+                saveCapabilities(saveOptions.format).targetSize) {
+                if (!saveCapabilities(actual.format).targetSize) {
+                    showError(IX_TEXT("Zieldateigröße wird für dieses Format nicht unterstützt."));
+                    return false;
+                }
+                if (!actual.targetSizeEnabled || !actual.strictTargetSize || actual.targetBytes > saveOptions.targetBytes)
+                    actual.targetBytes = saveOptions.targetBytes;
+                actual.targetSizeEnabled = actual.strictTargetSize = true;
+            }
+            saveOptions = actual;
+        } else if (companion)
             preferences = saveOptions;
     }
     const auto format = target.format.id;
@@ -562,6 +687,11 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
     QFutureWatcher<DocumentSaveResult> watcher;
     connect(&watcher, &QFutureWatcherBase::finished, &progress, &QProgressDialog::accept);
     watcher.setFuture(QtConcurrent::run(&savePool_, [=]() mutable {
+        QElapsedTimer workerTimer;
+        if (traceSave) workerTimer.start();
+        const auto report = qScopeGuard([&] {
+            if (traceSave) qInfo("ix-save worker %lld ms", static_cast<long long>(workerTimer.elapsed()));
+        });
         try {
             // The preflight already checked every alpha sample. Avoid a
             // second full scan of opaque images in the Qt JPEG writer.
@@ -588,6 +718,12 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
     savedPath = path;
     // Exports to another directory keep the active document and folder index.
     if (adopt) {
+        if (targetPath == document_.path)
+            FilePreferences::instance().rebindRating(targetPath, document_.sourceRevision, result.source.revision);
+        const bool tags = metadataWritable(format);
+        // Keep the working color space when only the output ICC was disabled.
+        const ImagePropertyFilter filter{tags && saveOptions.keepExif, tags && saveOptions.keepIptc,
+                                         tags && saveOptions.keepXmp, true};
         const auto updateSource = [&](ImageDocument &document) {
             document.staleExifThumbnail |= document.modified;
             document.path = targetPath;
@@ -598,6 +734,8 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
             document.loopCount = 0;
             document.format = format;
             document.metadata = result.metadata;
+            document.pixels = filter.apply(document.pixels);
+            document.text.removeIf([&](QMap<QString, QString>::iterator it) { return !filter.accepts(it.key()); });
             document.metadataWarning = result.metadataWarning;
             document.sourceHasExif = result.metadata && (result.metadata->hasExif ||
                 result.metadata->hasIptc || result.metadata->hasXmp);

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 IxView contributors
 #include "image_document.h"
+#include "image_export_policy.h"
+#include <memory>
 #include <QColorSpace>
 #include <QtCore/qfloat16.h>
 #include <algorithm>
@@ -70,11 +72,46 @@ QImage::Format imageWorkingFormat(const QImage &image, bool alpha) {
         return alpha ? QImage::Format_RGBA64 : QImage::Format_RGBX64;
     return alpha ? QImage::Format_ARGB32 : QImage::Format_RGB32;
 }
-void inheritImageProperties(const QImage &source, QImage &target) {
-    target.setColorSpace(source.colorSpace());
+bool ImagePropertyFilter::accepts(const QString &key) const {
+    if (key.compare(QStringLiteral("XML:com.adobe.xmp"), Qt::CaseInsensitive) == 0) return keepXmp;
+    if (!key.startsWith(QStringLiteral("Raw profile type "), Qt::CaseInsensitive)) return true;
+    const auto kind = key.section(QLatin1Char(' '), -1).toLower();
+    if (kind == QStringLiteral("iptc")) return keepIptc;
+    if (kind == QStringLiteral("exif")) return keepExif;
+    if (kind == QStringLiteral("xmp")) return keepXmp;
+    if (kind == QStringLiteral("icc") || kind == QStringLiteral("icm")) return keepIcc;
+    if (kind == QStringLiteral("8bim")) return keepExif && keepIptc && keepXmp && keepIcc;
+    return true;
+}
+static void copyProperties(const QImage &source, QImage &target, const ImagePropertyFilter &filter) {
+    if (filter.keepIcc)
+        target.setColorSpace(source.colorSpace());
     target.setDotsPerMeterX(source.dotsPerMeterX());
     target.setDotsPerMeterY(source.dotsPerMeterY());
     for (const auto &key : source.textKeys())
-        target.setText(key, source.text(key));
+        if (filter.accepts(key))
+            target.setText(key, source.text(key));
+}
+void inheritImageProperties(const QImage &source, QImage &target) {
+    copyProperties(source, target, {});
+}
+QImage ImagePropertyFilter::apply(const QImage &pixels) const {
+    if (keepExif && keepIptc && keepXmp && keepIcc) return pixels;
+    const auto keys = pixels.textKeys();
+    if ((keepIcc || (!pixels.colorSpace().isValid() && pixels.colorSpace().iccProfile().isEmpty())) &&
+        std::all_of(keys.cbegin(), keys.cend(), [this](const QString &key) { return accepts(key); }))
+        return pixels;
+    // Keep the original buffer alive even when this header replaces an undo
+    // entry. A writable QImage access will detach from the read-only view.
+    auto owner = std::make_unique<QImage>(pixels);
+    QImage view(pixels.constBits(), pixels.width(), pixels.height(), pixels.bytesPerLine(), pixels.format(),
+                [](void *p) { delete static_cast<QImage *>(p); }, owner.get());
+    if (view.isNull()) return {};
+    owner.release();
+    if (pixels.colorCount()) view.setColorTable(pixels.colorTable());
+    copyProperties(pixels, view, *this);
+    view.setDevicePixelRatio(pixels.devicePixelRatio());
+    view.setOffset(pixels.offset());
+    return view;
 }
 } // namespace ix

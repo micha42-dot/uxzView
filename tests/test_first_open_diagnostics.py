@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from measure_first_open import METRICS, run_sample
+from measure_first_open import METRICS, STARTUP_METRICS, run_sample
 
 
 class FirstOpenDiagnosticsTests(unittest.TestCase):
@@ -26,6 +26,14 @@ class FirstOpenDiagnosticsTests(unittest.TestCase):
         entry = self.run_child('import pathlib,sys; pathlib.Path(sys.argv[1]).write_text(' + repr(payload) + ')')
         self.assertTrue(entry['success'])
         self.assertEqual(entry['samples'][0]['paint_completed_ms'], 1.0)
+
+    def test_startup_rejects_an_older_benchmark_that_ignores_the_flag(self):
+        for metrics, expected in ((METRICS, False), (METRICS + STARTUP_METRICS, True)):
+            payload = json.dumps({'samples': [dict.fromkeys(metrics, 1.0)]})
+            code = 'import pathlib,sys; pathlib.Path(sys.argv[1]).write_text(' + repr(payload) + ')'
+            entry = run_sample([sys.executable, '-c', code, str(self.result), '--startup'],
+                               self.result, self.log, os.environ.copy())
+            self.assertEqual(entry['success'], expected)
 
     def test_success_without_new_report_cannot_reuse_stale_results(self):
         self.result.write_text(json.dumps({'samples': [dict.fromkeys(METRICS, 1.0)]}))

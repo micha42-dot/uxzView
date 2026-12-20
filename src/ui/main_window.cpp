@@ -105,6 +105,7 @@ MainWindow::MainWindow(QWidget *p, QString cacheRoot)
     : QMainWindow(p), cacheRoot_(std::move(cacheRoot)),
       directoryIndex_(new DirectoryIndexService(this)), zoom_(nullptr) {
     setObjectName(QStringLiteral("mainWindow"));
+    recoverFilePreferences();
     QElapsedTimer subTimer;
     const bool subProfile = qEnvironmentVariableIntValue("IX_PROFILE_IMAGE_LOAD") != 0;
     if (subProfile) subTimer.start();
@@ -344,12 +345,17 @@ MainWindow::MainWindow(QWidget *p, QString cacheRoot)
     // Old settings may contain a temporary fullscreen state. Restore the
     // ordinary window first so fullscreen always goes through fullscreen().
     setWindowState(windowState() & ~Qt::WindowFullScreen);
-    deferToolbarIcons_ = true;
     applySettings(true);
-    refreshToolbarIcons();
+    // buildToolbar already installed the palette-aware icon engines.
+    refreshToolbarIcons(false);
     refreshState();
     updateStatus();
-    QTimer::singleShot(150, this, &MainWindow::warmSaveUi);
+    // Let the first frame and any command-line open go first. Format
+    // discovery is independent of the picker and uses a dedicated worker.
+    QTimer::singleShot(0, this, [this] {
+        if (isVisible() && !activity_.busy()) startSaveFormatsWarmup();
+    });
+    QTimer::singleShot(50, this, &MainWindow::warmSaveUi);
 }
 MainWindow::~MainWindow() {
     discardGif();
@@ -837,7 +843,9 @@ void MainWindow::buildExtraFeatures() {
     strip->setObjectName(QStringLiteral("previewStripToggle"));
     strip->setCheckable(true);
     connect(strip, &QAction::toggled, this, [this](bool enabled) {
-        QSettings().setValue(QStringLiteral("view/previewStrip"), enabled);
+        QSettings settings;
+        if (settings.value(QStringLiteral("view/previewStrip"), false).toBool() != enabled)
+            settings.setValue(QStringLiteral("view/previewStrip"), enabled);
         if (enabled && !previewStrip_) {
             previewStrip_ = new PreviewStrip(this);
             centralWidget()->layout()->addWidget(previewStrip_);
@@ -865,7 +873,9 @@ void MainWindow::buildExtraFeatures() {
     search->setObjectName(QStringLiteral("actionSearchToggle"));
     search->setCheckable(true);
     connect(search, &QAction::toggled, this, [this](bool enabled) {
-        QSettings().setValue(QStringLiteral("view/actionSearch"), enabled);
+        QSettings settings;
+        if (settings.value(QStringLiteral("view/actionSearch"), false).toBool() != enabled)
+            settings.setValue(QStringLiteral("view/actionSearch"), enabled);
         if (enabled && !actionSearch_) {
             QList<QAction *> commands;
             for (auto *action : actions_)
@@ -1145,8 +1155,10 @@ void MainWindow::installDocument(ImageDocument d, QImage display, bool clearHist
     else if (!document_.animated)
         stopAnimation();
     // Allow the newly installed image to paint before building the picker.
-    if (!document_.empty() && !saveUiWarmed_)
-        QTimer::singleShot(150, this, &MainWindow::warmSaveUi);
+    if (!document_.empty() && !saveUiWarmed_ && !document_.animated) {
+        startSaveFormatsWarmup();
+        QTimer::singleShot(50, this, &MainWindow::warmSaveUi);
+    }
 }
 void MainWindow::updatePreviews() {
     if (previewStrip_ && !previewStrip_->isHidden())
@@ -1553,7 +1565,7 @@ void MainWindow::updateSelectionStatus() {
                            : QString())
                     : QStringLiteral("%1,%2; %3 x %4").arg(s.x()).arg(s.y()).arg(s.width()).arg(s.height()));
 }
-void MainWindow::refreshToolbarIcons() {
+void MainWindow::refreshToolbarIcons(bool updateIcons) {
     if (!toolbar_)
         return;
     const auto colors = palette();
@@ -1606,24 +1618,7 @@ void MainWindow::refreshToolbarIcons() {
             .arg(blend(.07), blend(.14), blend(.16), background.name(),
                  colors.color(QPalette::Base).name(), colors.color(QPalette::Text).name(),
                  colors.color(QPalette::Disabled, QPalette::Text).name()));
-    // Startup: render the SVG icons one event-loop turn later, after the
-    // window has painted. Parsing/rendering every toolbar icon synchronously
-    // is the largest single cost in the MainWindow constructor (measured
-    // ~45 ms warm, more on a cold cache) and sits on the critical path before
-    // the first frame. Theme/palette changes later still render immediately.
-    if (deferToolbarIcons_) {
-        QTimer::singleShot(0, this, [this] {
-            deferToolbarIcons_ = false;
-            setToolbarActionIcons();
-        });
-        return;
-    }
-    setToolbarActionIcons();
-}
-
-void MainWindow::setToolbarActionIcons() {
-    if (!toolbar_)
-        return;
+    if (!updateIcons) return;
     for (auto *action : toolbar_->actions()) {
         auto icon = action->property("ixIcon").toString();
         if (!icon.isEmpty())
@@ -1679,9 +1674,8 @@ void MainWindow::applySettings(bool applyFit) {
     }
     smoothZoom_ = s.value(QStringLiteral("view/smooth"), true).toBool();
     smoothFit_ = s.value(QStringLiteral("view/smoothFit"), smoothZoom_).toBool();
-    // Preserve the previously shared choice when migrating an older profile.
-    if (!s.contains(QStringLiteral("view/smoothFit")))
-        s.setValue(QStringLiteral("view/smoothFit"), smoothFit_);
+    // Keep an older shared choice in memory until the first zoom change.
+    // Even writing a default here can block startup on another process's INI lock.
     view_->setSmooth(view_->fit() == ImageView::Fit::Original ? smoothZoom_ : smoothFit_);
     auto check = [&](QString cmd, bool value) {
         if (auto *a = actions_.value(cmd))
@@ -2641,7 +2635,10 @@ void MainWindow::dispatch(const QString &cmd) {
     if (cmd == QStringLiteral("smooth") || cmd == QStringLiteral("smoothFit") ||
         cmd == QStringLiteral("center")) {
         const bool enabled = actions_.value(cmd)->isChecked();
-        QSettings().setValue(QStringLiteral("view/") + cmd, enabled);
+        QSettings settings;
+        if (cmd == QStringLiteral("smooth") && !settings.contains(QStringLiteral("view/smoothFit")))
+            settings.setValue(QStringLiteral("view/smoothFit"), smoothFit_);
+        settings.setValue(QStringLiteral("view/") + cmd, enabled);
         if (cmd == QStringLiteral("center")) {
             view_->setCentered(isFullScreen() || enabled);
         } else {
@@ -2817,8 +2814,7 @@ void MainWindow::closeEvent(QCloseEvent *e) {
     if (prefetchCancel_) prefetchCancel_->store(true);
     QSettings s;
     if (s.value(QStringLiteral("window/rememberGeometry"), true).toBool())
-        s.setValue(QStringLiteral("window/geometry"),
-                   isFullScreen() && !windowGeometry_.isEmpty() ? windowGeometry_ : saveGeometry());
+        rememberWindowGeometry(isFullScreen() && !windowGeometry_.isEmpty() ? windowGeometry_ : saveGeometry());
     // Explicit commands and accepted settings persist fit immediately. An older
     // window must not overwrite a newer preference when it happens to close last.
     slideshow_.stop();

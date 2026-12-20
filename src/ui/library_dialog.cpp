@@ -59,6 +59,12 @@ class CatalogImages final : public QAbstractListModel {
         case Qt::DisplayRole: {
             const auto metadata = record(row);
             QStringList annotations;
+            if (metadata.contains(QStringLiteral("previousRating"))) {
+                const int oldStars = metadata.value(QStringLiteral("previousRating")).toInt();
+                const int oldColor = colors_.indexOf(metadata.value(QStringLiteral("previousColor")).toString());
+                annotations.append(IX_TEXT("Bewertung prüfen") + QStringLiteral(" (%1%2)")
+                    .arg(oldStars).arg(oldColor > 0 ? QStringLiteral(" · ") + labels_.at(oldColor) : QString()));
+            }
             const int stars = std::clamp(metadata.value(QStringLiteral("rating")).toInt(), 0, 5);
             if (stars) annotations.append(QString(stars, QChar(0x2605)));
             const auto color = colors_.indexOf(metadata.value(QStringLiteral("color")).toString());
@@ -200,9 +206,9 @@ void libraryDialog(QWidget *parent, const QStringList &requestedFiles, const std
     QSet<QString> requested;
     ImageCatalog catalog;
     struct CatalogRead { QJsonObject records; QString error; };
-    const auto readCatalog = [catalog] {
+    const auto readCatalog = [catalog, files] {
         CatalogRead result;
-        result.records = catalog.records(&result.error);
+        result.records = catalog.currentRecords(files, &result.error);
         return result;
     };
     QFutureWatcher<CatalogRead> snapshotLoader;
@@ -352,7 +358,7 @@ void libraryDialog(QWidget *parent, const QStringList &requestedFiles, const std
             };
             if (kind == 0) {
                 result.error = catalog.index(files, cancel, report);
-                if (result.error.isEmpty()) result.records = catalog.records(&result.error);
+                if (result.error.isEmpty()) result.records = catalog.currentRecords(files, &result.error);
             } else
                 result.duplicates = ImageCatalog::duplicates(files, kind == 2, 6, cancel, report);
             return result;

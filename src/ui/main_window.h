@@ -214,13 +214,13 @@ class MainWindow : public QMainWindow {
     void restoreHistory(bool redo);
     void applySettings(bool applyFit = false);
     void applyWindowAppearance(bool fullscreen);
-    void refreshToolbarIcons();
-    void setToolbarActionIcons();
-    bool deferToolbarIcons_ = false;
+    void refreshToolbarIcons(bool updateIcons = true);
     void fullscreen();
     void commitZoomEdit();
     void startSlideshow(bool showDialog);
     static void rememberOpenedFile(const QString &path);
+    static void rememberWindowGeometry(const QByteArray &geometry);
+    static void recoverFilePreferences();
     void recentMenu(QMenu *, const QStringList &paths);
     void showError(const QString &error);
     void stopAnimation();

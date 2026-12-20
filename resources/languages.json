@@ -1,4 +1,5 @@
 [
+["Bewertung prüfen", "Review rating", "평점 확인", "評価を確認", "Vérifier la note"],
 ["Größenlimit überschritten. Datei wurde nicht gespeichert.", "Size limit exceeded. The file was not saved.", "크기 제한을 초과하여 파일을 저장하지 않았습니다.", "サイズ制限を超えたため、ファイルは保存されませんでした。", "Taille limite dépassée. Le fichier n’a pas été enregistré."],
 ["Zielgröße überschritten (%1 statt %2 Byte).", "Target size exceeded (%1 instead of %2 bytes).", "목표 크기를 초과했습니다(%2바이트 대신 %1바이트).", "目標サイズを超えました（%2 バイトに対して %1 バイト）。", "Taille cible dépassée (%1 au lieu de %2 octets)."],
 ["Als feste Obergrenze verwenden", "Use as a hard limit", "최대 크기로 제한", "厳密な上限として使用", "Utiliser comme limite stricte"],

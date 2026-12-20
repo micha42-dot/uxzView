@@ -9,6 +9,7 @@ namespace ix {
 // Settings > Experimentell. Read live (no cache) so toggling applies to the
 // very next save without a restart.
 bool jpegliEnabled();
+QString writeQtJpeg(QIODevice &destination, const QImage &image, int quality, bool progressive);
 qint64 jpegliWorkingBytes(int width);
 struct JpegliOptions {
     bool progressive = false;

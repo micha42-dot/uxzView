@@ -47,7 +47,7 @@ std::optional<PreparedImage> loadImage(const CodecRegistry &registry, const Imag
 // still being built, using the same pipeline as the open that follows. That
 // open then joins this decode through ImageLoadCache instead of repeating it.
 // Never reports: a failed prewarm leaves the ordinary open to diagnose.
-void prewarmImage(const QString &path);
+void prewarmImage(const QString &path, bool directJpegOnly = false);
 // Join a running prewarm before the caches and the codec plugins are destroyed.
 void finishPrewarm();
 // Worker-only, best-effort neighbour loading. Refuses uncacheable/large targets

@@ -177,13 +177,17 @@ ursprüngliche Bild geöffnet und behält dessen Ordner für die Navigation bei.
 - **Qualität** reicht bei JPEG und AVIF/HEIF von 0 bis 100, bei verlustbehaftetem
   WebP von 0 bis 99. PNG bietet eine verlustfreie Kompressionsstufe von 0 bis 9.
 - **Zieldateigröße** ermittelt über den Exportpfad die höchste passende
-  Qualität unter den getesteten Stufen. Falls die Suche keine passende Stufe
-  findet, speichert sie mit Qualität 1. Im verlustfreien Modus bleibt die
-  Kodierung verlustfrei. Die Auflösung bleibt erhalten.
+  Qualität unter den getesteten Stufen. Ist keine Stufe klein genug, verwendet
+  der Viewer bei verlustbehafteter Ausgabe Qualität 1 und meldet die Überschreitung.
+  Mit **Als feste Obergrenze verwenden** bricht er ab, wenn die fertige Datei
+  einschließlich Metadaten zu groß wäre. Ein vorhandenes Ziel bleibt dabei
+  erhalten. Verlustfreie Kodierung und Auflösung bleiben unverändert.
 - **Formatoptionen** umfassen progressives JPEG und Chroma-Subsampling mit
   aktiviertem jpegli-Encoder sowie verlustfreie Kodierung für WebP und AVIF.
 - **Metadaten** wie EXIF, IPTC, XMP und ICC lassen sich je nach Ausgabeformat
-  einzeln abwählen. Die EXIF-Ausrichtung wird auf die Pixel angewendet.
+  einzeln abwählen. Die XMP-Auswahl gilt auch für das in PNG-Bildtexten
+  gespeicherte XMP-Paket. Andere Textfelder wie Autor oder Beschreibung
+  können erhalten bleiben. Die EXIF-Ausrichtung wird auf die Pixel angewendet.
 - **Profile** speichern Format und Einstellungen unter einem Namen. Die
   zuletzt verwendeten Einstellungen werden beim nächsten Speichern geladen.
 - **Stapelverarbeitung** berechnet die Zielgröße für jedes Bild einzeln.
@@ -202,10 +206,21 @@ Nicht schreibbare Quellen und nicht mehr verfügbare Wunschformate führen zu
 Dateityp und eine ausdrücklich eingegebene unterstützte Endung können das Format
 für diesen einen Export ändern; die globale Präferenz bleibt erhalten. Eine
 fehlende Endung ergänzt der Dialog passend zum Dateityp. Vorhandene Ziele werden
-weiterhin ausdrücklich bestätigt und atomar ersetzt.
+weiterhin ausdrücklich bestätigt und atomar ersetzt. Weicht die getippte Endung
+vom gewählten Format ab, bleiben abgewählte Metadaten ausgeschlossen. Unterstützt
+das neue Format eine aktive feste Obergrenze nicht, bricht der Viewer ab. Wähle
+in diesem Fall das gewünschte Format direkt im Dialog und prüfe seine Optionen.
 
 Weicht das bevorzugte Format vom Original ab, wird ein neuer Dateiname mit der
 passenden Endung vorgeschlagen. Unveränderte JPEG-Dateien werden durch normales
 „Speichern“ nicht neu komprimiert; „Speichern unter“ bleibt ein bewusster Export.
-Der Standard-JPEG-Encoder ist jpegli. Qualität und Verlusthinweise bleiben gültig;
-Transparenz wird auf Weiß reduziert. JPEG XL bleibt ein eigenes Format.
+Standardmäßig schreibt Qt die JPEG-Dateien. Unter **Experimentell** lässt sich
+jpegli aktivieren. Transparenz wird auf Weiß reduziert. JPEG XL bleibt ein eigenes Format.
+
+## Bewertungen bei ausgetauschten Dateien
+
+Erkennt die Bildverwaltung unter einem bekannten Dateinamen eine andere Datei,
+zeigt sie **Bewertung prüfen** mit der bisherigen Bewertung an. Die alte Markierung
+zählt vorerst nicht für den Filter. Zum Bestätigen oder Ändern das Bild auswählen
+und Sterne und Farbe erneut zuweisen. Diese Erkennung setzt voraus, dass das
+Dateisystem eine eindeutige Dateikennung liefert.

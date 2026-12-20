@@ -8,6 +8,7 @@ namespace ix {
 // unrotated, sRGB sources. Every other JPEG path delegates to Qt/libjpeg.
 class TurboJpegCodec final : public ImageCodec {
 public:
+    static bool canPrewarm(const QString &path, qint64 byteLimit);
     bool accepts(const QString &path) const override;
     ImageResult read(const QString &path, int page) const override;
     // Qt already advertises the JPEG capability (including ICC/rotated/CMYK

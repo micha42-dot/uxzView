@@ -1270,7 +1270,7 @@ QJsonObject profilePrefetch() {
         {QStringLiteral("qt"), QString::fromLatin1(qVersion())},
         {QStringLiteral("note"), QStringLiteral("Two generated 12 MP JPEGs in one folder. The prefetched open is served from the speculative cache entry; the cold open runs in a fresh window with the cache cleared, so no speculation can complete first.")}};
 }
-QJsonObject profileFirstOpen(const QString &path) {
+QJsonObject profileFirstOpen(const QString &path, const QElapsedTimer *startup, double applicationMs) {
     qInfo("ix-first-open profile-start");
     QTemporaryDir profile(QDir::current().filePath(QStringLiteral("build/first-open-XXXXXX")));
     if (!profile.isValid() || !QFileInfo(path).isFile())
@@ -1278,14 +1278,28 @@ QJsonObject profileFirstOpen(const QString &path) {
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profile.path());
     qApp->setProperty("ixStorageData", profile.path());
+    if (startup) {
+        ix::ImageLoadCache::clear();
+        ix::ImageLoadCache::configure(192, 16, true);
+#ifdef Q_OS_WIN
+        ix::prewarmImage(path, true);
+#else
+        ix::prewarmImage(path);
+#endif
+        ix::applyInterfaceTheme(QStringLiteral("system"));
+    }
+    const auto join = qScopeGuard([&] { if (startup) ix::finishPrewarm(); });
     qInfo("ix-first-open create-window");
+    const double constructing = startup ? startup->nsecsElapsed() / 1e6 : 0.;
     ix::MainWindow window;
     window.resize(1200, 800);
     window.setAttribute(Qt::WA_ShowWithoutActivating);
     window.setWindowFlag(Qt::WindowDoesNotAcceptFocus);
     qInfo("ix-first-open show-window");
+    const double showing = startup ? startup->nsecsElapsed() / 1e6 : 0.;
     window.show();
-    QTest::qWait(200); // The window is already running before the measured open.
+    const double shown = startup ? startup->nsecsElapsed() / 1e6 : 0.;
+    if (!startup) QTest::qWait(200);
     qInfo("ix-first-open window-ready exposed=%d", window.windowHandle() && window.windowHandle()->isExposed());
     auto *view = window.findChild<ix::ImageView *>();
     FirstImagePaint observer;
@@ -1293,7 +1307,7 @@ QJsonObject profileFirstOpen(const QString &path) {
     QJsonArray samples;
     for (int pass = 0; pass < 3; ++pass) {
         qInfo("ix-first-open pass %d start", pass);
-        ix::ImageLoadCache::clear(); // Repeat decoding, not just cache retrieval.
+        if (!startup || pass) ix::ImageLoadCache::clear();
         QEventLoop loop;
         QTimer heartbeat, deadline;
         QElapsedTimer elapsed;
@@ -1321,21 +1335,51 @@ QJsonObject profileFirstOpen(const QString &path) {
         window.openPath(path);
         const double submitted = elapsed.nsecsElapsed() / 1e6;
         loop.exec();
+        heartbeat.stop();
+        deadline.stop();
         observer.completed = {};
         QObject::disconnect(ready);
         if (painted < 0)
             return {{QStringLiteral("error"), QStringLiteral("Image was not painted within 30 seconds")}};
         qInfo("ix-first-open pass %d painted", pass);
-        samples.append(QJsonObject{{QStringLiteral("open_return_ms"), submitted},
+        QJsonObject sample{{QStringLiteral("open_return_ms"), submitted},
             {QStringLiteral("document_install_ms"), installed},
             {QStringLiteral("paint_completed_ms"), painted},
-            {QStringLiteral("max_gui_heartbeat_gap_ms"), maxGap}});
+            {QStringLiteral("max_gui_heartbeat_gap_ms"), std::max(maxGap, painted - previousBeat)}};
+        if (startup) {
+            sample.insert(QStringLiteral("application_ms"), applicationMs);
+            sample.insert(QStringLiteral("setup_ms"), constructing - applicationMs);
+            sample.insert(QStringLiteral("window_build_ms"), showing - constructing);
+            sample.insert(QStringLiteral("window_show_ms"), shown - showing);
+            sample.insert(QStringLiteral("window_shown_ms"), shown);
+            sample.insert(QStringLiteral("entry_to_paint_ms"), startup->nsecsElapsed() / 1e6);
+            QElapsedTimer responsiveness;
+            responsiveness.start();
+            qint64 previous = 0, longest = 0;
+            QTimer tick;
+            tick.setTimerType(Qt::PreciseTimer);
+            QObject::connect(&tick, &QTimer::timeout, &window, [&] {
+                const auto now = responsiveness.elapsed();
+                longest = std::max(longest, now - previous);
+                previous = now;
+            });
+            tick.start(5);
+            QEventLoop afterPaint;
+            QTimer::singleShot(1000, Qt::PreciseTimer, &afterPaint, &QEventLoop::quit);
+            afterPaint.exec();
+            sample.insert(QStringLiteral("post_paint_gap_ms"), std::max(longest, responsiveness.elapsed() - previous));
+            samples.append(sample);
+            break;
+        }
+        samples.append(sample);
         QTest::qWait(50);
     }
     qInfo("ix-first-open destroy-window");
     return {{QStringLiteral("samples"), samples},
         {QStringLiteral("qt"), QString::fromLatin1(qVersion())},
-        {QStringLiteral("note"), QStringLiteral("Already-running empty window, isolated default profile, three opens of the same image with document caches cleared. First sample includes lazy initialization. Paint completion is an event-loop observation, not a compositor/display measurement. OS file caches are not cleared.")}};
+        {QStringLiteral("note"), startup
+            ? QStringLiteral("Fresh process, default test profile. Entry to first image paint includes QApplication and window construction. The next second measures GUI stalls. OS loader time and physical display latency excluded.")
+            : QStringLiteral("Already-running empty window, isolated default profile, three opens of the same image with document caches cleared. First sample includes lazy initialization. Paint completion is an event-loop observation, not a compositor/display measurement. OS file caches are not cleared.")}};
 }
 QJsonObject profileRawCache() {
     const auto folder = qEnvironmentVariable("IX_RAW_FIXTURES",
@@ -1811,11 +1855,20 @@ QJsonObject profile(const QString &root, const ix::CodecRegistry &registry) {
 }
 } // namespace
 int main(int argc, char **argv) {
+    QElapsedTimer entryTimer;
+    entryTimer.start();
+#ifdef Q_OS_WIN
+    if (!qEnvironmentVariableIsSet("QT_STYLE_OVERRIDE") &&
+        std::find_if(argv + 1, argv + argc, [](const char *arg) { return qstrcmp(arg, "--startup") == 0; }) != argv + argc)
+        QApplication::setStyle(QStringLiteral("Fusion"));
+#endif
     QApplication app(argc, argv);
+    const double applicationMs = entryTimer.nsecsElapsed() / 1e6;
     QCoreApplication::setOrganizationName(QStringLiteral("IxViewBench"));
     QCoreApplication::setApplicationName(QStringLiteral("Isolated"));
     ix::configureDesktopAppearance();
-    QApplication::setStyle(QStyleFactory::create(QStringLiteral("windows")));
+    const bool measureStartup = app.arguments().contains(QStringLiteral("--startup"));
+    if (!measureStartup) QApplication::setStyle(QStyleFactory::create(QStringLiteral("windows")));
     const bool gifWindow = app.arguments().contains(QStringLiteral("--profile-gif-window"));
     if (gifWindow || app.arguments().contains(QStringLiteral("--profile-gif"))) {
         const auto option = gifWindow ? QStringLiteral("--profile-gif-window") : QStringLiteral("--profile-gif");
@@ -2004,7 +2057,7 @@ int main(int argc, char **argv) {
     }
     if (app.arguments().contains(QStringLiteral("--profile-first-open"))) {
         const auto input = QFileInfo(app.arguments().value(3)).absoluteFilePath();
-        const auto report = profileFirstOpen(input);
+        const auto report = profileFirstOpen(input, measureStartup ? &entryTimer : nullptr, applicationMs);
         QFile out(app.arguments().value(1));
         if (!out.open(QIODevice::WriteOnly)) return 4;
         out.write(QJsonDocument(report).toJson());

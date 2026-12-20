@@ -1,6 +1,6 @@
 # Projektstatus – üxzView
 
-**Version 0.6.3 · Stand 14.12.2026**
+**Version 0.6.4**
 
 C++20 und Qt 6; inspiriert von IrfanView und nomacs. Zielplattformen sind Windows 10 ab 1809, Windows 11, Linux und macOS. Fertige Pakete werden zunächst für Windows x64 vorbereitet. Native Windows-10-/Linux-/macOS-Prüfungen bleiben offen.
 
@@ -18,6 +18,8 @@ C++20 und Qt 6; inspiriert von IrfanView und nomacs. Zielplattformen sind Window
 Funktionen: [README](README.md). Bedienung und Einstellungen: [Tastatur](docs/KEYBOARD.md), [Einstellungen](docs/SETTINGS.md), [Portabelmodus](docs/PORTABLE.md), [Erweiterungen](docs/TOOL_EXTENSIONS.md).
 
 ## Letzte Änderungen
+
+- 0.6.4 lädt geeignete JPEGs beim Windows-Start parallel zum Fensteraufbau und reduziert die Zahl der für den ersten JPEG-Export geladenen Bibliotheken. Weitere Änderungen betreffen Exportmetadaten, abweichende Dateiendungen, große Ordner, gemeinsam genutzte Profile, den Portabelmodus und die Zuordnung von Bewertungen. [Änderungsprotokoll](CHANGELOG.md)
 
 - 0.6.0: Ein Speichern in ein anderes Verzeichnis ist jetzt ein Export statt eines Umzugs. Das bearbeitete Original bleibt geöffnetes Dokument und behält sein Arbeitsverzeichnis, sodass ein weiteres Strg+S wieder das Original schreibt; nur ein Speichern im aktuellen Verzeichnis übernimmt die neue Datei als Dokument. Der neue Ablauf ist mit `IxTests::saveIntoAnotherDirectoryKeepsTheOpenDocument` abgedeckt (Überschreibungsfrage, unverändertes Original, erneuter Save).
 - 0.6.0: Duplikatergebnisse behalten ihre anwendungsweite Modalität und werden auf macOS nicht mehr durch `open()` in ein Sheet umgewandelt. Die Unterprozesstests senden jetzt tatsächlich ASCII-Aktions-IDs und prüfen Aktion, Titel, Fenstertyp und Modalität. Eine Testsperre erzwingt den bisherigen Fortschrittsdialog-Grenzfall; zwei neue Fälle schließen Ergebnisse direkt beim Einblenden. [Frische Prüfung und Grenzen](docs/REVIEW_2026-11-10.md).
@@ -348,6 +350,6 @@ Eine große Effektgalerie, 8BF, Audio/Video und KI-Dienste gehören nicht zum ak
 
 ## Entwicklung und Auslieferung
 
-[Architektur](docs/ARCHITECTURE.md) beschreibt Zuständigkeiten, Threads und Speicherverträge. [Entwicklung](docs/DEVELOPMENT.md) dokumentiert die reproduzierbaren Prüfabläufe. `CMakeLists.txt` ist die maßgebliche Versionsquelle. Der aktuelle Wartungsstand trägt 0.6.3. Bestehende Profile und Werkzeugpakete bleiben kompatibel.
+[Architektur](docs/ARCHITECTURE.md) beschreibt Zuständigkeiten, Threads und Speicherverträge. [Entwicklung](docs/DEVELOPMENT.md) dokumentiert die reproduzierbaren Prüfabläufe. `CMakeLists.txt` ist die maßgebliche Versionsquelle. Der aktuelle Wartungsstand trägt 0.6.4. Bestehende Profile und Werkzeugpakete bleiben kompatibel.
 
 Die gemeinsamen Ausgaben liegen unter `dist/uxzView`, `dist/uxzView-win64.zip` und `dist/uxzView-source.zip`; Quellhinweise und Prüfsummen liegen ebenfalls direkt unter `dist`. Die Release-Paketierung prüft eigene Binärdateien und Drittanbieter-Quellen und schließt private Profile aus. Werkzeugpakete unter `dist/tools` sind eigenständige optionale Downloads. Kein zusätzliches Release- oder GitHub-Quellverzeichnis. [Release-Anleitung](docs/RELEASING.md), [GitHub-Vorbereitung](docs/GITHUB.md).

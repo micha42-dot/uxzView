@@ -1,5 +1,16 @@
 # Änderungen
 
+## 0.6.4
+
+- Beim Start unter Windows kann üxzView einfache JPEGs bereits während des Fensteraufbaus laden. Die Vorbereitung des JPEG-Exports im Windows-Paket lädt gezielt das JPEG-Plugin. Das spart Zugriffe auf andere Formatbibliotheken.
+- Der Fensteraufbau vermeidet doppelte Symbolwechsel und unnötige Schreibzugriffe auf die Einstellungen. Der Speicherdialog und sein Optionsfenster werden in getrennten Schritten vorbereitet.
+- Das Windows-Paket kennt die unterstützten Dateiendungen bereits beim Öffnen eines Ordners. Beim Start mit einem PNG oder anderen Qt-Bildformaten liest es die ersten Kilobyte der Formatbibliotheken parallel ein.
+- Abgewählte XMP-Daten aus PNG-Bildern gelangen auch über Bildtexte und JPEG-Kommentare nicht mehr in den Export. Die Filterung gilt für Größenberechnung, Speichern und Rückgängig.
+- Bei einer abweichenden Dateiendung bleiben abgewählte Metadaten und feste Größenlimits verbindlich. Kann das Zielformat die Grenze nicht anwenden, bleibt das Ziel unverändert.
+- Neue Speichervorgänge lesen geänderte Formatvorgaben und Profile anderer Instanzen ein. Bei gesperrten portablen Einstellungen kann der Viewer ausstehende Änderungen nach dem Beenden wiederherstellen.
+- Der Qt-Speicherdialog unter Windows verwendet in der Dateiliste einfache Symbole und Dateiendungen. So entfallen teure Einzelabfragen an die Windows-Shell. Die Fenstergeometrie wird im Hintergrund gespeichert.
+- Die Bildverwaltung blendet veraltete Suchdaten aus und kennzeichnet Bewertungen, wenn eine andere Datei denselben Pfad belegt.
+
 ## 0.6.3
 
 - „Speichern unter“ übernimmt die tatsächlich geschriebenen EXIF-, IPTC- und XMP-Daten. Entfernte Angaben bleiben auch nach „Rückgängig“ aus späteren Exporten heraus.

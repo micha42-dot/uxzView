@@ -24,6 +24,8 @@ class ImageCatalog {
         return file_;
     }
     QJsonObject records(QString *error = nullptr) const;
+    QJsonObject currentRecords(const QStringList &paths, QString *error = nullptr) const;
+    QString rebindAfterSave(const QString &path, const QString &before, const QString &after);
     QJsonObject record(const QString &path) const;
     QString setAnnotation(const QString &path, int rating, const QString &color);
     QString setAnnotations(const QStringList &paths, int rating, const QString &color);

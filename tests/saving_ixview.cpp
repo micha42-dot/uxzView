@@ -56,7 +56,7 @@ class SavingTests : public QObject {
     // Exercise the real chooser and confirmation sequence without accepting
     // any overwrite, deletion or unexpected warning.
     QString dispatchSave(ix::MainWindow &window, const QString &command, const QString &target,
-                         int quality = -1) {
+                         int quality = -1, const QString &filterOverride = {}) {
         QTimer driver;
         bool submitted = false;
         QString message;
@@ -71,7 +71,7 @@ class SavingTests : public QObject {
                 if (submitted) { picker->reject(); return; }
                 submitted = true;
                 const auto type = target.endsWith(QStringLiteral(".png")) ? QStringLiteral("PNG") : QStringLiteral("JPEG");
-                const auto filter = picker->nameFilters().filter(type).value(0);
+                const auto filter = picker->nameFilters().filter(filterOverride.isEmpty() ? type : filterOverride).value(0);
                 picker->selectNameFilter(filter);
                 picker->filterSelected(filter);
                 if (quality >= 0) {
@@ -115,6 +115,25 @@ class SavingTests : public QObject {
         // writeJpegli). The experimental encoder is off by default, so opt in
         // explicitly here; the default-off behaviour has its own test.
         QSettings().setValue(QStringLiteral("experimental/jpegli"),true);
+    }
+    void jpegWorkerWarmupAllowsSubsequentQtIo() {
+        QSettings().setValue(QStringLiteral("experimental/jpegli"), false);
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("QObject::moveToThread:.*")));
+        const auto error = QtConcurrent::run([] { return ix::warmJpegEncoder(); }).result();
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+#ifdef Q_OS_WIN
+        const QDir app(QCoreApplication::applicationDirPath());
+        if (app.exists(QStringLiteral("uxzview-portable-layout"))) {
+            QPluginLoader loader(app.filePath(QStringLiteral("imageformats/qjpeg.dll")));
+            QVERIFY(loader.instance());
+            QCOMPARE(loader.instance()->thread(), qApp->thread());
+        }
+#endif
+        QByteArray bytes;
+        QBuffer output(&bytes);
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        QVERIFY(sample().save(&output, "JPEG", 35));
+        QCOMPARE(QImage::fromData(bytes).size(), sample().size());
     }
     void saveAsAvifToJpeg() {
         if (!ix::CodecRegistry::canWrite("avif")) QSKIP("AVIF writer unavailable");
@@ -316,11 +335,143 @@ class SavingTests : public QObject {
         QVERIFY2(warning.contains(QStringLiteral("seit dem Öffnen")), qPrintable(warning));
         QCOMPARE(QImageReader(copy).size(), QSize(48,48));
     }
+    void typedSuffixCannotDropHardLimit() {
+        const auto source = temp_.filePath(QStringLiteral("suffix-input.jpg"));
+        const auto output = temp_.filePath(QStringLiteral("suffix-output.PnG"));
+        QVERIFY(sample().save(source));
+        auto options = ix::defaultSaveOptions("jpeg");
+        options.targetSizeEnabled = options.strictTargetSize = true;
+        options.targetBytes = 1024;
+        options.keepExif = false;
+        ix::storeSaveOptions(options);
+        ix::MainWindow window;
+        window.show();
+        window.openPath(source);
+        QTRY_COMPARE(window.document().path, source);
+        const auto message = dispatchSave(window, QStringLiteral("saveAs"), output, -1, QStringLiteral("JPEG"));
+        QVERIFY2(message.contains(QStringLiteral("Zieldateigröße")), qPrintable(message));
+        QVERIFY(!QFileInfo::exists(output));
+        QCOMPARE(window.document().path, source);
+    }
+    void externalSavePreferencesRefreshBetweenSessions() {
+        auto options = ix::defaultSaveOptions("jpeg");
+        ix::storeSaveOptions(options);
+        QCOMPARE(ix::loadSaveOptions("jpeg").quality, options.quality);
+        QVERIFY(ix::loadSaveProfiles().isEmpty());
+        options.keepExif = false;
+        options.quality = 32;
+        QSettings other;
+        other.setValue(QStringLiteral("save/options/jpeg"), options.toJson());
+        const QJsonObject profiles{{QStringLiteral("new"), options.toJson()}};
+        other.setValue(QStringLiteral("save/profiles"), profiles);
+        other.sync();
+        QCOMPARE(ix::loadSaveOptions("jpeg").quality, 32);
+        QVERIFY(!ix::loadSaveOptions("jpeg").keepExif);
+        QCOMPARE(ix::loadSaveProfiles(), profiles);
+    }
+    void portableRecoveryKeepsNewerChoices() {
+        QSettings settings;
+        const auto pending = settings.fileName() + QStringLiteral(".pending-test.ini");
+        auto saved = ix::defaultSaveOptions("jpeg");
+        saved.quality = 35;
+        const auto key = QStringLiteral("save/options/jpeg");
+        const auto path = temp_.filePath(QStringLiteral("committed.jpg"));
+        auto writeDelta = [&] {
+            QSettings delta(pending, QSettings::IniFormat);
+            delta.setValue(QStringLiteral("schema"), 1);
+            delta.setValue(QStringLiteral("files/saved"), QStringList{path});
+            delta.setValue(key, saved.toJson());
+            delta.setValue(QStringLiteral("base/") + key, QJsonObject{});
+            delta.sync();
+            QCOMPARE(delta.status(), QSettings::NoError);
+        };
+        writeDelta();
+        { ix::MainWindow window; }
+        QCOMPARE(ix::loadSaveOptions("jpeg").quality, 35);
+        QCOMPARE(settings.value(QStringLiteral("files/saved")).toStringList(), QStringList{path});
+        QVERIFY(!QFileInfo::exists(pending));
+        writeDelta();
+        auto newer = saved;
+        newer.quality = 70;
+        newer.keepExif = false;
+        ix::storeSaveOptions(newer);
+        { ix::MainWindow window; }
+        QCOMPARE(ix::loadSaveOptions("jpeg").quality, 70);
+        QVERIFY(!ix::loadSaveOptions("jpeg").keepExif);
+        QVERIFY(!QFileInfo::exists(pending));
+    }
+    void typedSuffixPreservesMetadataExclusions() {
+#ifdef IX_TEST_EXIV2
+        const auto source = temp_.filePath(QStringLiteral("suffix-private.jpg"));
+        const auto output = temp_.filePath(QStringLiteral("suffix-public.png"));
+        QVERIFY(sample().save(source));
+        {
+            auto image = Exiv2::ImageFactory::open(source.toStdString());
+            image->readMetadata();
+            image->exifData()["Exif.Image.Artist"] = "Excluded Artist";
+            image->writeMetadata();
+        }
+        auto options = ix::defaultSaveOptions("jpeg");
+        options.keepExif = false;
+        ix::storeSaveOptions(options);
+        ix::MainWindow window;
+        window.show();
+        window.openPath(source);
+        QTRY_COMPARE(window.document().path, source);
+        QVERIFY(dispatchSave(window, QStringLiteral("saveAs"), output, -1, QStringLiteral("JPEG")).isEmpty());
+        QCOMPARE(QImageReader(output).format(), QByteArray("png"));
+        QString warning;
+        const auto metadata = ix::readMetadata(output, warning);
+        QVERIFY(warning.isEmpty());
+        QVERIFY(!metadata || !metadata->tags.contains(QStringLiteral("Exif.Image.Artist")));
+        QVERIFY(ix::loadSaveOptions("png").keepExif);
+#else
+        QSKIP("Optional Exiv2 backend is absent.");
+#endif
+    }
+    void pngXmpCannotEscapeThroughImageText() {
+        const auto key = QStringLiteral("XML:com.adobe.xmp");
+        const auto secret = QStringLiteral("Private-XMP-243");
+        ix::ImageDocument document;
+        document.pixels = sample();
+        document.pixels.setText(key, secret);
+        document.pixels.setText(QStringLiteral("Author"), QStringLiteral("ordinary text"));
+        ix::CodecRegistry registry;
+        for (const auto &format : {QByteArray("jpeg"), QByteArray("png"), QByteArray("avif")}) {
+            if (!registry.canWrite(format)) continue;
+            for (const bool jpegli : {false, true}) {
+                if (jpegli && format != "jpeg") continue;
+                QSettings().setValue(QStringLiteral("experimental/jpegli"), jpegli);
+                for (const bool icc : {false, true}) {
+                    ix::CodecRegistry::EncodeOptions options;
+                    options.keepIcc = icc;
+                    options.keepXmp = false;
+                    QBuffer output;
+                    QVERIFY(output.open(QIODevice::WriteOnly));
+                    const auto error = registry.encodeImage(document, output, format, options);
+                    QVERIFY2(error.isEmpty(), qPrintable(error));
+                    QVERIFY(!output.data().contains(secret.toUtf8()));
+                    const auto decoded = QImage::fromData(output.data());
+                    QVERIFY(!decoded.isNull());
+                    QVERIFY(!decoded.textKeys().contains(key));
+                    if (format != "avif")
+                        QCOMPARE(decoded.text(QStringLiteral("Author")), QStringLiteral("ordinary text"));
+                    QCOMPARE(document.pixels.text(key), secret);
+                }
+            }
+        }
+    }
+    void adoptedMetadataRemainsFilteredAfterUndo_data() {
+        QTest::addColumn<QString>("suffix");
+        QTest::newRow("jpeg") << QStringLiteral("jpg");
+        QTest::newRow("png") << QStringLiteral("png");
+    }
     void adoptedMetadataRemainsFilteredAfterUndo() {
 #ifdef IX_TEST_EXIV2
-        const auto source = temp_.filePath(QStringLiteral("private.jpg"));
-        const auto clean = temp_.filePath(QStringLiteral("public.jpg"));
-        const auto next = temp_.filePath(QStringLiteral("public.png"));
+        QFETCH(QString, suffix);
+        const auto source = temp_.filePath(QStringLiteral("private.") + suffix);
+        const auto clean = temp_.filePath(suffix + QStringLiteral("-public.jpg"));
+        const auto next = temp_.filePath(suffix + QStringLiteral("-public.png"));
         QVERIFY(sample().save(source));
         {
             auto file = Exiv2::ImageFactory::open(source.toStdString());
@@ -349,9 +500,13 @@ class SavingTests : public QObject {
         window.dispatch(QStringLiteral("undo"));
         QTRY_VERIFY(!window.isBusy() && window.document().modified);
         QVERIFY(!window.document().metadata);
+        QVERIFY(!window.document().pixels.textKeys().contains(QStringLiteral("XML:com.adobe.xmp")));
+        QVERIFY(!window.document().text.contains(QStringLiteral("XML:com.adobe.xmp")));
         QVERIFY(dispatchSave(window, QStringLiteral("saveAs"), next).isEmpty());
         QCOMPARE(window.document().path, next);
         for (const auto &path : {clean, next}) {
+            QVERIFY(!contents(path).contains("Private Description"));
+            QVERIFY(!QImage(path).textKeys().contains(QStringLiteral("XML:com.adobe.xmp")));
             QString warning;
             const auto meta = ix::readMetadata(path, warning);
             QVERIFY2(warning.isEmpty(), qPrintable(warning));
@@ -437,6 +592,23 @@ class SavingTests : public QObject {
         const auto decodedDensity=QImage::fromData(noDpi);QVERIFY(!decodedDensity.isNull());
         QVERIFY(std::abs(decodedDensity.dotsPerMeterX()-unknownDensity.dotsPerMeterX())<40);
         QVERIFY(std::abs(decodedDensity.dotsPerMeterY()-unknownDensity.dotsPerMeterY())<40);
+    }
+    void jpegWriterKeepsQtOutputAcrossQualities() {
+        for (const int quality : {1, 35, 95, 100}) {
+            for (const bool progressive : {false, true}) {
+                auto pixels = sample();
+                pixels.setText(QStringLiteral("Author"), QStringLiteral("JPEG comparison"));
+                QBuffer reference, actual;
+                QVERIFY(reference.open(QIODevice::WriteOnly));
+                QVERIFY(actual.open(QIODevice::WriteOnly));
+                QImageWriter qt(&reference, "jpeg");
+                qt.setQuality(quality);
+                qt.setProgressiveScanWrite(progressive);
+                QVERIFY(qt.write(pixels));
+                QVERIFY(ix::writeQtJpeg(actual, pixels, quality, progressive).isEmpty());
+                QCOMPARE(actual.data(), reference.data());
+            }
+        }
     }
     void jpegliIsOptInAndQtWriterIsTheDefault() {
         // Default: no key at all on a fresh profile -> experimental off.

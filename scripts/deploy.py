@@ -103,7 +103,7 @@ for source in documentation_files(root):
     'libexiv2-28.dll':json.loads((root/'build/exiv2-lite/build-origin.json').read_text())
 },indent=2)+'\n',encoding='utf-8')
 if missing:raise SystemExit(f'Missing runtime libraries: {missing}')
-# Enumerating Qt writers loads the dependencies of every image plugin. Do this
+# Enumerating Qt formats loads the dependencies of every image plugin. Do this
 # once in the staged runtime, without picking up SDK or user-installed plugins.
 env = os.environ.copy()
 env['PATH'] = str(system32) + ';' + env['WINDIR']
@@ -111,12 +111,14 @@ for key in ('QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH', 'QML2_IMPORT_PATH',
     env.pop(key, None)
 probe = subprocess.run([str(binary/'uxzView.exe'), '-platform', 'offscreen', '--probe-writers'],
                        cwd=binary, env=env, capture_output=True, check=True, timeout=180)
-writers = json.loads(probe.stdout)
-if not {'jpeg', 'png'}.issubset(writers['writers']):
-    raise SystemExit('Missing standard image writers in the deployed runtime')
-writers['plugins'] = {p.name: p.stat().st_size for p in sorted((binary/'imageformats').glob('*.dll'))}
-writers['writersSha256'] = hashlib.sha256('\n'.join(writers['writers']).encode('ascii')).hexdigest()
-(binary/'image-writers.json').write_text(json.dumps(writers, indent=2) + '\n', encoding='utf-8')
+formats = json.loads(probe.stdout)
+for field in ('writers', 'readers', 'pluginKeys'):
+    required = {'jpeg'} if field == 'pluginKeys' else {'jpeg', 'png'}
+    if not required.issubset(formats[field]):
+        raise SystemExit(f'Missing standard image formats in deployed {field}')
+    formats[field + 'Sha256'] = hashlib.sha256('\n'.join(formats[field]).encode('ascii')).hexdigest()
+formats['plugins'] = {p.name: p.stat().st_size for p in sorted((binary/'imageformats').glob('*.dll'))}
+(binary/'image-writers.json').write_text(json.dumps(formats, indent=2) + '\n', encoding='utf-8')
 print(f'Portable app: {dest}; {len(seen)} PE modules, all imports resolved.')
 
 for source in (root/'scripts/windows').glob('*'):

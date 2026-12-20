@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "image_loading.h"
+#include "turbojpeg_codec.h"
 #include "image_storage.h"
 #include "localization.h"
 #include "preview_service.h"
@@ -19,6 +20,11 @@
 #include <memory>
 #include <stdexcept>
 #include <cstring>
+#ifdef Q_OS_WIN
+#include <QCoreApplication>
+#include <QDir>
+#include <qt_windows.h>
+#endif
 namespace ix {
 namespace {
 bool needsColorConversion(const QImage &image, bool manageColor) {
@@ -223,24 +229,64 @@ struct PrewarmState {
 PrewarmState &prewarmState() {
     static PrewarmState *state = [] {
         auto *created = new PrewarmState;
-        created->pool.setMaxThreadCount(1);
+        created->pool.setMaxThreadCount(3);
         created->pool.setExpiryTimeout(10000);
         return created;
     }();
     return *state;
 }
+#ifdef Q_OS_WIN
+void prefetchFormatHeaders(const std::shared_ptr<std::atomic_bool> &cancel) {
+    // Qt walks imageformats in name order under its factory lock, even
+    // for built-in PNG. Read ahead from the opposite end without loading
+    // code, taking Qt's plugin lock or waiting for the reads before open.
+    const QDir app(QCoreApplication::applicationDirPath());
+    const auto root = QDir::toNativeSeparators(app.absolutePath().left(3));
+    if (root.size() != 3 || root.at(1) != QLatin1Char(':') ||
+        GetDriveTypeW(reinterpret_cast<LPCWSTR>(root.utf16())) != DRIVE_FIXED ||
+        !app.exists(QStringLiteral("uxzview-portable-layout"))) return;
+    const auto folder = app.filePath(QStringLiteral("imageformats"));
+    const QFileInfo dir(folder);
+    if (dir.isSymLink() || dir.isJunction()) return;
+    const auto files = QDir(folder).entryInfoList({QStringLiteral("*.dll")},
+        QDir::Files | QDir::NoSymLinks, QDir::Name | QDir::Reversed | QDir::IgnoreCase);
+    if (files.size() > 64) return;
+    for (const auto &file : files) {
+        if (cancel->load()) break;
+        prewarmState().pool.start([file, cancel] {
+            if (cancel->load()) return;
+            QFile input(file.absoluteFilePath());
+            char header[4096];
+            if (input.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
+                (void)input.read(header, sizeof header);
+        });
+    }
+}
+#endif
 } // namespace
-void prewarmImage(const QString &path) {
+void prewarmImage(const QString &path, bool directJpegOnly) {
     if (path.isEmpty())
         return;
     auto &state = prewarmState();
     const auto cancel = state.cancel = std::make_shared<std::atomic_bool>(false);
-    state.pool.start([path, cancel] {
+    state.pool.start([path, cancel, directJpegOnly] {
         try {
             // Filesystem and settings reads stay off the startup path: a stalled
             // network share must not delay a window that does not exist yet.
             if (cancel->load() || !QFileInfo(path).isFile())
                 return;
+            if (directJpegOnly) {
+                const auto suffix = QFileInfo(path).suffix().toLower();
+                const bool jpeg = suffix == QLatin1StringView("jpg") || suffix == QLatin1StringView("jpeg") ||
+                                  suffix == QLatin1StringView("jpe");
+                if (!jpeg || !PluginStore::formatEnabled("jpeg") ||
+                    !TurboJpegCodec::canPrewarm(path, ImageLoadCache::speculativeAllowance())) {
+#ifdef Q_OS_WIN
+                    if (suffix != QLatin1StringView("pdf")) prefetchFormatHeaders(cancel);
+#endif
+                    return;
+                }
+            }
             const QSettings settings;
             // Exactly the request the command-line open will issue, so the cached
             // original and the prepared display match what the window installs.

@@ -16,10 +16,10 @@
 #include <array>
 namespace ix {
 namespace {
-QHash<QByteArray, SaveOptions> gOptionsCache;
+// Only bridge the interval between accepting a dialog and the asynchronous
+// write. Persisted values must remain observable across processes.
+QHash<QByteArray, SaveOptions> pendingOptions;
 QMutex gOptionsCacheMutex;
-QJsonObject gProfilesCache;
-bool gProfilesCached = false;
 // Encoders write sequentially for the formats with a target-size option.
 // Count their output without holding an extra copy of the compressed image.
 class SizeCounter final : public QIODevice {
@@ -142,25 +142,24 @@ SaveOptions defaultSaveOptions(const QByteArray &format) {
     return options;
 }
 SaveOptions loadSaveOptions(const QByteArray &format) {
-    // Dialog-open fast path: options are read once per format and refreshed
-    // on every store, so repeated saves skip QSettings + JSON parsing.
-    QMutexLocker lock(&gOptionsCacheMutex);
-    if (const auto it = gOptionsCache.constFind(format); it != gOptionsCache.cend())
-        return *it;
+    {
+        QMutexLocker lock(&gOptionsCacheMutex);
+        if (const auto it = pendingOptions.constFind(format); it != pendingOptions.cend())
+            return *it;
+    }
     const QSettings settings;
     const auto key = QStringLiteral("save/options/") + QString::fromLatin1(format);
     SaveOptions options = settings.contains(key)
         ? SaveOptions::fromJson(settings.value(key).toJsonObject())
         : defaultSaveOptions(format);
     options.format = format;
-    gOptionsCache.insert(format, options);
     return options;
 }
 void cacheSaveOptions(const SaveOptions &options) {
     auto preferences = options;
     preferences.autoQuality = -1;
     QMutexLocker lock(&gOptionsCacheMutex);
-    gOptionsCache.insert(options.format, preferences);
+    pendingOptions.insert(options.format, preferences);
 }
 void writeSaveOptions(QSettings &settings, const SaveOptions &options) {
     const auto key = QStringLiteral("save/options/") + QString::fromLatin1(options.format);
@@ -168,10 +167,15 @@ void writeSaveOptions(QSettings &settings, const SaveOptions &options) {
     const auto stored = settings.value(key);
     // A fresh profile already inherits these defaults. Saving with them need
     // not acquire the profile's write lock before the image can be encoded.
-    if (stored.isValid() ? stored.toJsonObject() == json
-                         : defaultSaveOptions(options.format).toJson() == json)
-        return;
-    settings.setValue(key, json);
+    if (stored.isValid() ? stored.toJsonObject() != json
+                         : defaultSaveOptions(options.format).toJson() != json)
+        settings.setValue(key, json);
+    // QSettings shares unflushed values in this process. A subsequent dialog
+    // may already have queued a different value while we were writing.
+    QMutexLocker lock(&gOptionsCacheMutex);
+    auto it = pendingOptions.find(options.format);
+    if (it != pendingOptions.end() && it->toJson() == json)
+        pendingOptions.erase(it);
 }
 void storeSaveOptions(const SaveOptions &options) {
     cacheSaveOptions(options);
@@ -179,18 +183,12 @@ void storeSaveOptions(const SaveOptions &options) {
     writeSaveOptions(settings, options);
 }
 void storeSaveProfiles(const QJsonObject &profiles) {
-    gProfilesCache = profiles;
-    gProfilesCached = true;
     QSettings settings;
     settings.setValue(QStringLiteral("save/profiles"), profiles);
     settings.sync();
 }
 QJsonObject loadSaveProfiles() {
-    if (!gProfilesCached) {
-        gProfilesCache = QSettings().value(QStringLiteral("save/profiles")).toJsonObject();
-        gProfilesCached = true;
-    }
-    return gProfilesCache;
+    return QSettings().value(QStringLiteral("save/profiles")).toJsonObject();
 }
 QString saveProfileError(const QString &name, const QJsonObject &profiles, bool exists) {
     if (name.trimmed().isEmpty())

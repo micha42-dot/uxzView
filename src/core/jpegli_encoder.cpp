@@ -5,6 +5,15 @@
 #include <QBuffer>
 #include <QColorSpace>
 #include <QIODevice>
+#include <QImageWriter>
+#ifdef Q_OS_WIN
+#include <QCoreApplication>
+#include <QDir>
+#include <QImageIOPlugin>
+#include <QPluginLoader>
+#include <QThread>
+#include <memory>
+#endif
 #include <QSettings>
 #include <lib/jpegli/encode.h>
 #include <algorithm>
@@ -221,6 +230,42 @@ QString writeJpegli(QIODevice &destination, const QImage &image, int quality,
     }
 }
 
+QString writeQtJpeg(QIODevice &destination, const QImage &image, int quality, bool progressive) {
+#ifdef Q_OS_WIN
+    // QImageWriter asks each plugin in turn about JPEG output, loading
+    // unrelated RAW, HEIF and other DLLs. Only shortcut the unmodified
+    // bundled layout. Custom plugin paths retain Qt's normal precedence.
+    static auto *plugin = []() -> QImageIOPlugin * {
+        const QDir app(QCoreApplication::applicationDirPath());
+        if (!app.exists(QStringLiteral("uxzview-portable-layout"))) return nullptr;
+        for (const auto &root : QCoreApplication::libraryPaths())
+            if (QDir(root) != app && QDir(root).exists(QStringLiteral("imageformats"))) return nullptr;
+        static QPluginLoader loader(app.filePath(QStringLiteral("imageformats/qjpeg.dll")));
+        auto *factory = qobject_cast<QImageIOPlugin *>(loader.instance());
+        // Qt's own loader shares this singleton and expects it to live
+        // on the application thread. Only the creating thread may move it.
+        if (factory && factory->thread() == QThread::currentThread() &&
+            factory->thread() != QCoreApplication::instance()->thread())
+            factory->moveToThread(QCoreApplication::instance()->thread());
+        return factory;
+    }();
+    if (plugin && destination.isWritable() && plugin->capabilities(&destination, "jpeg").testFlag(QImageIOPlugin::CanWrite)) {
+        std::unique_ptr<QImageIOHandler> handler(plugin->create(&destination, "jpeg"));
+        if (handler) {
+            handler->setOption(QImageIOHandler::Quality, quality);
+            handler->setOption(QImageIOHandler::ProgressiveScanWrite, progressive);
+            if (handler->write(image)) return {};
+            // A failing device may already contain partial output.
+            return destination.errorString().isEmpty() ? IX_TEXT("Vorgang fehlgeschlagen.") : destination.errorString();
+        }
+    }
+#endif
+    QImageWriter writer(&destination, "jpeg");
+    writer.setQuality(quality);
+    writer.setProgressiveScanWrite(progressive);
+    return writer.write(image) ? QString() : writer.errorString();
+}
+
 QString warmJpegEncoder() {
     // A 32x32 RGB image is enough to touch every lazy path: SIMD dispatch,
     // quant/Huffman tables, colour-transform setup and the ICC branch.
@@ -232,7 +277,7 @@ QString warmJpegEncoder() {
     if (!buffer.open(QIODevice::WriteOnly))
         return QStringLiteral("JPEG warmup: buffer");
     if (!jpegliEnabled())
-        return image.save(&buffer, "JPEG", 95) ? QString() : QStringLiteral("JPEG warmup: encoder");
+        return writeQtJpeg(buffer, image, 95, false);
     // Errors are irrelevant here; only the side effect (initialisation) matters.
     return writeJpegli(buffer, image, 95, JpegliOptions{});
 }

@@ -129,8 +129,15 @@ child processes, not in the calling shell. These traced, nonactivating-window
 runs are diagnostics rather than a direct comparison to earlier untraced
 benchmarks. Keep the raw evidence for failures as well as successes.
 
-That benchmark starts timing in an already-running empty window. For delays
-before the window appears, enable `IX_PROFILE_IMAGE_LOAD=1` and
+The default benchmark starts timing in an already-running empty window.
+Add `--startup` to open once per process without the 200 ms settling delay.
+The report includes application construction, setup, window construction,
+show time and elapsed time from entry into the benchmark to first image paint.
+The following second is monitored with a 5 ms GUI timer. The largest observed
+gap includes normal timer jitter. This benchmark uses an isolated profile
+and skips production storage migration and extension initialization.
+
+For delays before the actual viewer window appears, enable `IX_PROFILE_IMAGE_LOAD=1` and
 `QT_FORCE_STDERR_LOGGING=1` on the actual application and retain stderr.
 `ix-startup` now separates initialization/window setup from image-worker stages;
 the clock starts at `main()`, excluding earlier DLL loading. See the

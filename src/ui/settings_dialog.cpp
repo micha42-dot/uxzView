@@ -831,6 +831,8 @@ void SettingsDialog::accept() {
             IX_TEXT("Einige geänderte Einstellungen wurden inzwischen auch in einem anderen Fenster geändert. Eigene Änderungen übernehmen?"),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
         return;
+    if (values.contains(QStringLiteral("view/smooth")) && !settings.contains(QStringLiteral("view/smoothFit")))
+        values.insert(QStringLiteral("view/smoothFit"), settings.value(QStringLiteral("view/smooth"), true));
     const bool switchMode = portable_->isChecked() != AppStorage::portableRequested(storageHome_);
     if (switchMode) {
         if (settings.status() != QSettings::NoError || !settings.isWritable()) {

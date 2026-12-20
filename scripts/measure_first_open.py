@@ -10,6 +10,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 METRICS = ('open_return_ms', 'document_install_ms', 'paint_completed_ms', 'max_gui_heartbeat_gap_ms')
+STARTUP_METRICS = ('application_ms', 'setup_ms', 'window_build_ms', 'window_show_ms',
+                   'window_shown_ms', 'entry_to_paint_ms', 'post_paint_gap_ms')
 
 
 def run_sample(command, result_path, log_path, env, timeout=40):
@@ -31,8 +33,9 @@ def run_sample(command, result_path, log_path, env, timeout=40):
         samples = data.get('samples')
         if not isinstance(samples, list) or not samples:
             raise RuntimeError('Benchmark produced no timing samples')
+        metrics = METRICS + STARTUP_METRICS if '--startup' in entry['command'] else METRICS
         for sample in samples:
-            for metric in METRICS:
+            for metric in metrics:
                 value = sample.get(metric) if isinstance(sample, dict) else None
                 if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
                     raise RuntimeError(f'Invalid or missing metric: {metric}')
@@ -56,6 +59,8 @@ def main():
     parser.add_argument('--build-dir', type=Path, default=ROOT / 'build')
     parser.add_argument('--image', type=Path, action='append')
     parser.add_argument('--samples', type=int, default=3)
+    parser.add_argument('--startup', action='store_true',
+                        help='Include window construction and measure GUI pauses after first paint')
     parser.add_argument('--platform', default='offscreen')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
@@ -74,12 +79,14 @@ def main():
     if os.name == 'nt' and sdk.is_dir():
         env['PATH'] = str(sdk) + os.pathsep + env.get('PATH', '')
     env.update(IX_PROFILE_IMAGE_LOAD='1', QT_FORCE_STDERR_LOGGING='1')
-    report = {'success': False, 'platform': args.platform, 'runs': []}
+    report = {'success': False, 'platform': args.platform, 'startup': args.startup, 'runs': []}
     for image_index, image in enumerate(images):
         for sample in range(args.samples):
             result = runs / f'{image_index}-{sample}.json'
             log = runs / f'{image_index}-{sample}.log'
             command = [executable, result, '--profile-first-open', image, '-platform', args.platform]
+            if args.startup:
+                command.append('--startup')
             entry = run_sample(command, result, log, env)
             report['runs'].append(entry)
             output.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')

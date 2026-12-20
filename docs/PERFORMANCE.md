@@ -31,6 +31,37 @@ to 1024 pixels per axis; keystrokes redraw only that small raster using the
 original font metrics. These changes remove measured wasted work and incorrect
 layout; they do not establish a universal opening-time speedup.
 
+## Windows first-open diagnostics in 0.6.4
+
+Use `python scripts/measure_first_open.py --platform windows --startup --samples 3`
+with a build containing the matching benchmark. Each process opens one image
+immediately after showing its window. The report separates initial Qt setup,
+window construction, native show and first paint. A 5 ms timer tracks the
+longest gap during the next second. The clock starts at benchmark entry, so
+also record process launch separately when investigating Windows loader delays.
+
+On Windows, a plain RGB JPEG within the speculative cache budget can decode
+while the window is being built. Embedded orientation, profile and comment
+handling stay with the regular open. For other Qt reads, the packaged viewer
+can read ahead up to 4 KiB per format DLL on a local fixed drive. At most
+three threads handle up to 64 files. No plugin code is executed by these reads.
+The directory filters and format dialog use the lists collected at deployment
+when the Qt version, search paths, plugin names, sizes and list digests match.
+The application still checks disabled formats at runtime.
+
+A diagnostic comparison used six fresh copies of the Windows package, each
+with its own portable profile and the 4 × 3 test PNG. The order was A B B A A B.
+A used sequential Qt discovery. B included read-ahead and the other window
+startup changes. The worker's median decode time including discovery fell
+from 757 to 171 ms. Median time from application entry to document installation
+fell from about 1,048 to 489 ms. These observations used a polled log, with
+about 5 ms resolution. Median wall time from process launch to installation
+rose from 3,473 to 3,888 ms in this small sample. Windows took 2.27–3.42 s
+to reach the first application checkpoint. Installation precedes display.
+The operating system cache was left intact. Results are specific to these
+copies and machine conditions. A separate benchmark run also showed a single
+10.7 s pre-paint outlier whose cause remains unresolved.
+
 ## First-session startup and clipboard contention
 
 The [startup review](STARTUP_CLIPBOARD_2026-11-03.md) separates actual process

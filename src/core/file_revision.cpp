@@ -87,6 +87,22 @@ QString imageFileKey(const QString &path) {
 #endif
     return fallback + QString::number(f.birthTime().toMSecsSinceEpoch()) + QLatin1Char('|') + revision;
 }
+QString imageFileIdentity(const QString &revision) {
+    const auto fields = revision.section(QLatin1Char('|'), -1);
+#ifdef Q_OS_WIN
+    if (fields.count(QLatin1Char('/')) == 6)
+        return fields.section(QLatin1Char('/'), -3);
+#elif defined(Q_OS_UNIX)
+#ifdef Q_OS_MACOS
+    constexpr int separators = 4;
+#else
+    constexpr int separators = 6;
+#endif
+    if (fields.count(QLatin1Char('/')) == separators)
+        return fields.section(QLatin1Char('/'), -2);
+#endif
+    return {};
+}
 ImageFileState observeImageFile(const QString &path) {
     const QFileInfo file(path);
     return {imageFileKey(path), file.lastModified(), file.size()};

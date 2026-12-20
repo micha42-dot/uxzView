@@ -135,7 +135,7 @@ QCache<QString, AcceptEntry> &acceptCache() {
     static QCache<QString, AcceptEntry> cache(256);
     return cache;
 }
-bool probeJpegAccepts(const QString &path, JpegHeader &header) {
+bool probeJpegAccepts(const QString &path, JpegHeader &header, bool allowQt = true) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return false;
@@ -166,6 +166,7 @@ bool probeJpegAccepts(const QString &path, JpegHeader &header) {
         return false;
     // Only an Exif APP1 can carry a rotation, so Qt is consulted just then.
     if (header.hasExif) {
+        if (!allowQt) return false;
         QImageReader reader(path);
         if (!reader.canRead() || reader.transformation() != QImageIOHandler::TransformationNone)
             return false;
@@ -177,6 +178,20 @@ bool probeJpegAccepts(const QString &path, JpegHeader &header) {
     return true;
 }
 } // namespace
+
+bool TurboJpegCodec::canPrewarm(const QString &path, qint64 byteLimit) {
+    // Avoid starting Qt image plugin discovery while the main thread is
+    // constructing window surfaces. Reuse the successful probe on read().
+    if (byteLimit <= 0) return false;
+    const auto key = imageFileKey(path) + QLatin1Char('|') +
+                     QString::number(imageStorageOptions().spillThresholdBytes);
+    JpegHeader header;
+    if (!probeJpegAccepts(path, header, false) || qint64(header.width) * header.height * 4 > byteLimit)
+        return false;
+    QMutexLocker lock(&acceptMutex());
+    acceptCache().insert(key, new AcceptEntry{header, true}, 1);
+    return true;
+}
 
 bool TurboJpegCodec::accepts(const QString &path) const {
     const auto suffix = QFileInfo(path).suffix().toLower();
