@@ -46,6 +46,7 @@ jobs:
           name: windows-release-candidate
           path: |
             dist/uxzView-win64.zip
+            dist/uxzView-3D.ixtool
             dist/uxzView-source.zip
             dist/SOURCES.md
             dist/dependency-sources.json
@@ -75,7 +76,7 @@ jobs:
         run: |
           $currentCommit = gh api "repos/$env:GH_REPO/commits/$env:RELEASE_TAG" --jq .sha
           if ($LASTEXITCODE -ne 0 -or $currentCommit -cne $env:RELEASE_COMMIT) { throw 'Release tag moved after the build' }
-          $assets = @('dist/uxzView-win64.zip', 'dist/uxzView-source.zip', 'dist/SOURCES.md', 'dist/dependency-sources.json', 'dist/SHA256SUMS.txt')
+          $assets = @('dist/uxzView-win64.zip', 'dist/uxzView-3D.ixtool', 'dist/uxzView-source.zip', 'dist/SOURCES.md', 'dist/dependency-sources.json', 'dist/SHA256SUMS.txt')
           $assets += @(Get-ChildItem -LiteralPath dist/tools -File | Where-Object { $_.Extension -eq '.ixtool' -or $_.Name -in @('uxzView-tools.json', 'uxzView-tools-SHA256SUMS.txt') } | ForEach-Object { $_.FullName })
           gh release create $env:RELEASE_TAG @assets --verify-tag --draft --title "üxzView $env:RELEASE_TAG" --notes-file dist/release-notes.md
           if ($LASTEXITCODE -ne 0) { throw 'Draft release creation failed' }

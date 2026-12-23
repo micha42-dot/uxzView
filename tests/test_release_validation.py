@@ -80,6 +80,37 @@ class ReleaseRuntimeTests(unittest.TestCase):
     def test_matching_built_application_and_modules_are_accepted(self):
         release_package.validate_release(self.runtime)
 
+    def test_model_download_is_separate_and_matches_the_manager(self):
+        (self.root / 'CMakeLists.txt').write_text('project(IxView VERSION 0.6.4)')
+        directory = self.root / 'build/model-pack'
+        directory.mkdir()
+        name = 'uxzView-3D.ixtool'
+        payload = b'separate viewer package'
+        digest = hashlib.sha256(payload).hexdigest()
+        (directory / name).write_bytes(payload)
+        (directory / 'entry.json').write_text(json.dumps(dict(
+            version='0.6.4', bytes=len(payload), sha256=digest,
+            packageUrl='https://github.com/micha42-dot/uxzView/releases/download/v0.6.4/' + name)))
+        for folder in (self.runtime, self.root / 'build'):
+            (folder / 'ixextensions.dll').write_bytes(digest.encode())
+        def source_zip(path):
+            path.write_bytes(b'source')
+            return path
+        with patch.object(release_package, 'audit'), patch.object(release_package, 'create_source_archive', source_zip):
+            release_package.package(model_pack=True)
+            dist = self.runtime.parent
+            with zipfile.ZipFile(dist / 'uxzView-win64.zip') as archive:
+                self.assertFalse(any(item.endswith('.ixtool') for item in archive.namelist()))
+            self.assertEqual((dist / name).read_bytes(), payload)
+            self.assertEqual(json.loads((dist / 'SHA256.json').read_text())[name]['sha256'], digest)
+            (directory / name).write_bytes(b'wrong')
+            with self.assertRaisesRegex(RuntimeError, 'does not match'):
+                release_package.package(model_pack=True)
+            self.assertEqual((dist / name).read_bytes(), payload)
+            (self.runtime / 'uxzView3D.exe').write_bytes(b'wrong location')
+            with self.assertRaisesRegex(RuntimeError, 'separate download'):
+                release_package.package()
+
     def test_missing_native_license_is_rejected(self):
         (self.runtime / 'licenses/native/jpegli/LICENSE').unlink()
         with self.assertRaises(RuntimeError):
@@ -235,7 +266,7 @@ class ReleaseRuntimeTests(unittest.TestCase):
         private.write_text('personal data')
         guide = self.root / 'docs/NEW_GUIDE.md'
         notes = self.root / 'docs/WORK_IN_PROGRESS.md'
-        guide.parent.mkdir()
+        guide.parent.mkdir(exist_ok=True)
         guide.write_text('public new guide')
         notes.write_text('private notes')
         manifest_paths = [*PUBLIC_FILES, *(path.relative_to(self.root).as_posix()
@@ -264,7 +295,7 @@ class ReleaseRuntimeTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch(exist_ok=True)
         docs = self.root / 'docs'
-        docs.mkdir()
+        docs.mkdir(exist_ok=True)
         guide = docs / 'guide.md'
         guide.write_text('public guide')
         git('add', '--', *(name for name in PUBLIC_FILES if '/' not in name), 'docs/guide.md')
@@ -274,7 +305,8 @@ class ReleaseRuntimeTests(unittest.TestCase):
         (docs / 'staged.md').write_text('uncommitted draft')
         git('add', 'docs/staged.md')
         self.assertEqual(set(source_files(self.root)), {*(self.root / name for name in PUBLIC_FILES), guide})
-        self.assertEqual([path for path in documentation_files(self.root) if path.parent == docs], [guide])
+        required_docs = {self.root / name for name in PUBLIC_FILES if name.startswith('docs/') and name.endswith('.md')}
+        self.assertEqual({path for path in documentation_files(self.root) if path.parent == docs}, required_docs | {guide})
 
     def test_zip_write_failure_preserves_previous_downloads(self):
         dist = self.runtime.parent

@@ -12,6 +12,7 @@
 #include "ui/appearance.h"
 #include "ui/interface_language.h"
 #include "ui/main_window.h"
+#include "ui/model_open.h"
 #include "ui/platform_support.h"
 #include <QtConcurrent>
 #include <QApplication>
@@ -225,6 +226,8 @@ int main(int argc, char **argv) {
     // showHelp() exits without unwinding, which would let a speculative decode
     // run through static destruction.
     const auto arguments = parser.positionalArguments();
+    if (!arguments.isEmpty() && ix::openModel(nullptr, arguments.first()))
+        return 0;
     if (!arguments.isEmpty()) {
         const QSettings settings;
         ix::ImageLoadCache::configure(settings.value(QStringLiteral("performance/imageCacheMiB"), 192).toInt(),

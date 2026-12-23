@@ -31,7 +31,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:IX_REQUIRE_RAW = '1'
           $env:IX_REQUIRE_TOOLS = '1'
-          ./scripts/build.ps1 -Test -RequireFullFeatures
+          ./scripts/build.ps1 -Test -RequireFullFeatures -WithModelPack
       - name: Assemble and verify portable runtime
         shell: pwsh
         run: |
@@ -45,7 +45,7 @@ jobs:
           $env:IX_REQUIRE_TOOLS = '1'
           python scripts/verify_portable.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/package.py
+          python scripts/package.py --model-pack
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Print complete test diagnostics
         if: failure()
@@ -56,6 +56,7 @@ jobs:
           name: development-windows-x64
           path: |
             dist/*.zip
+            dist/uxzView-3D.ixtool
             dist/SHA256.json
             build/*test-results.*
             build/Testing/Temporary/*.log

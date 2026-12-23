@@ -2,6 +2,7 @@
 
 ## 0.6.4
 
+- Windows x64 bietet üxzView 3D für GLB und glTF als separaten Download an. Beim Öffnen eines Modells führt die App direkt zur Installation oder Aktivierung. Das Modell öffnet sich anschließend in einem eigenen Fenster.
 - Beim Start unter Windows kann üxzView einfache JPEGs bereits während des Fensteraufbaus laden. Die Vorbereitung des JPEG-Exports im Windows-Paket lädt gezielt das JPEG-Plugin. Das spart Zugriffe auf andere Formatbibliotheken.
 - Der Fensteraufbau vermeidet doppelte Symbolwechsel und unnötige Schreibzugriffe auf die Einstellungen. Der Speicherdialog und sein Optionsfenster werden in getrennten Schritten vorbereitet.
 - Das Windows-Paket kennt die unterstützten Dateiendungen bereits beim Öffnen eines Ordners. Beim Start mit einem PNG oder anderen Qt-Bildformaten liest es die ersten Kilobyte der Formatbibliotheken parallel ein.

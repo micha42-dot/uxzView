@@ -23,6 +23,7 @@
 - Configurable screenshots and keyboard shortcuts.
 - JPEG, PNG, WebP, TIFF, GIF, APNG, PSD composite images, SVG, RAW and additional plugin-provided formats.
 - Multi-page PDF reading with page navigation and image export.
+- [Optional 3D viewer](#optional-3d-viewer) for GLB and glTF 2.0 models, with folder navigation and PNG export.
 - Built-in jpegli JPEG export and a configurable default save format.
 - Configurable handling of unreadable files: skip, show a named error or continue with a black display.
 - Multi-page images, animation playback, 16-bit image data and ICC/EXIF/IPTC/XMP support where supported by the format.
@@ -35,6 +36,18 @@
 Format support, test coverage and remaining limitations: [project status](PROJECT_STATUS.md), [format compatibility](docs/FORMAT_COMPATIBILITY.md) and [quality checks](docs/QUALITY.md).
 
 Program files and downloads use the ASCII name `uxzView`. Existing settings and portable profiles retain their `IxView` storage identifiers for compatibility.
+
+## Optional 3D viewer
+
+Starting with **v0.6.4 on Windows x64**, you can open static `.glb` and `.gltf` scenes in a separate window while keeping your current image and edits open. The 3D viewer is a separate download and requires OpenGL 3.3.
+
+1. Drop a model onto üxzView or go to **Options → Manage extensions → Function extensions → üxzView 3D (GLB / glTF)**.
+2. Choose **Download and install**. üxzView fetches the matching module from GitHub Releases and verifies its size and SHA-256 checksum. If you dropped a model, it opens automatically without a restart.
+3. Drag with the left mouse button to rotate, right-drag to pan and scroll to zoom. Press **W** for wireframe, **← / →** to browse nearby models or **Ctrl+S** to save the view as a PNG.
+
+**Offline installation** — Download `uxzView-3D.ixtool` from the [same release](https://github.com/micha42-dot/uxzView/releases) as your Windows ZIP. Place it beside the top-level `uxzView.exe` without unpacking it, then choose **Install / update** in the extension manager.
+
+Keep external textures and buffers with the model. Animation playback and Draco-compressed meshes are unsupported. See the [3D viewer guide](docs/MODELS.md) for lighting, transparent PNGs, file limits and removal.
 
 ## Portable mode
 
@@ -56,6 +69,8 @@ python scripts/deploy.py
 ```
 
 Deployment also builds smaller HEIF/AVIF libraries and a local-file metadata library from pinned sources. Their source archives are downloaded once and cached locally.
+
+To prepare the optional 3D download, use `./scripts/build.ps1 -Test -WithModelPack` at the build step, then run `python scripts/deploy.py` and `python scripts/package.py --model-pack`. Keep the Windows ZIP and the separate `uxzView-3D.ixtool` from the same build together when publishing.
 
 ### Linux and macOS
 

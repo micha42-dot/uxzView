@@ -1,4 +1,4 @@
-param([ValidateSet('Debug','Release')][string]$Configuration='Release',[switch]$Test,[switch]$RequireFullFeatures)
+param([ValidateSet('Debug','Release')][string]$Configuration='Release',[switch]$Test,[switch]$RequireFullFeatures,[switch]$WithModelPack)
 $ErrorActionPreference='Stop'
 $project=Split-Path -Parent $PSScriptRoot
 $sdk=Join-Path $project '.deps/sdk/ucrt64'
@@ -6,7 +6,8 @@ if(Test-Path -LiteralPath "$sdk/bin/cmake.exe") { $env:PATH="$sdk/bin;$env:PATH"
 Push-Location $project
 try {
  $fullFeatures=if($RequireFullFeatures){'ON'}else{'OFF'}
- cmake -S . -B build -G Ninja "-DCMAKE_BUILD_TYPE=$Configuration" -DBUILD_TESTING=ON "-DIX_REQUIRE_FULL_FEATURES=$fullFeatures" @prefix
+ $modelPack=if($WithModelPack){'ON'}else{'OFF'}
+ cmake -S . -B build -G Ninja "-DCMAKE_BUILD_TYPE=$Configuration" -DBUILD_TESTING=ON "-DIX_REQUIRE_FULL_FEATURES=$fullFeatures" "-DIX_MODEL_VIEWER=$modelPack" @prefix
  if($LASTEXITCODE -ne 0){throw 'CMake-Konfiguration fehlgeschlagen'}
  cmake --build build --parallel 4
  if($LASTEXITCODE -ne 0){throw 'Build fehlgeschlagen'}

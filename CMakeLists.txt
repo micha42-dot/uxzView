@@ -92,6 +92,45 @@ elseif(APPLE)
 endif()
 target_link_libraries(IxView PRIVATE ixui)
 
+option(IX_MODEL_VIEWER "Build the optional standalone glTF viewer" OFF)
+if(IX_MODEL_VIEWER)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS OpenGLWidgets)
+    add_executable(uxzView3D WIN32 src/model/main.cpp src/model/model.cpp)
+    target_link_libraries(uxzView3D PRIVATE Qt6::OpenGLWidgets Qt6::Concurrent IxView::TurboJPEG)
+    if(MINGW)
+        target_link_options(uxzView3D PRIVATE "$<$<CONFIG:Release>:LINKER:--discard-all>")
+    endif()
+    if(WIN32)
+        # Only the catalog entry goes into ixextensions. The ixtool is a
+        # separate release asset, even when both targets are built together.
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        set(model_dir "${CMAKE_CURRENT_BINARY_DIR}/model-pack")
+        add_custom_command(
+            OUTPUT "${model_dir}/model_catalog.h" "${model_dir}/uxzView-3D.ixtool" "${model_dir}/entry.json"
+            COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_model_pack.py"
+                    "${model_dir}" "${PROJECT_VERSION}" "$<TARGET_FILE:uxzView3D>"
+                    "$<TARGET_FILE:Qt6::OpenGL>" "$<TARGET_FILE:Qt6::OpenGLWidgets>"
+            DEPENDS uxzView3D Qt6::OpenGL Qt6::OpenGLWidgets scripts/build_model_pack.py
+                    scripts/build_tool_packs.py LICENSE scripts/sdk-lock.json
+            VERBATIM)
+        add_custom_target(ix_model_pack ALL DEPENDS "${model_dir}/model_catalog.h"
+            "${model_dir}/uxzView-3D.ixtool" "${model_dir}/entry.json")
+    elseif(APPLE)
+        install(TARGETS uxzView3D RUNTIME DESTINATION "uxzView.app/Contents/MacOS")
+    else()
+        install(TARGETS uxzView3D RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
+    if(BUILD_TESTING)
+        add_executable(ix_model_tests tests/model.cpp src/model/model.cpp)
+        target_include_directories(ix_model_tests PRIVATE src/model)
+        target_link_libraries(ix_model_tests PRIVATE Qt6::Gui IxView::TurboJPEG)
+        add_test(NAME ix_model_tests COMMAND ix_model_tests)
+        # Native GL context and three sample files required. Run manually on a desktop.
+        add_executable(ix_model_ui_tests EXCLUDE_FROM_ALL tests/model_ui.cpp src/model/model.cpp)
+        target_link_libraries(ix_model_ui_tests PRIVATE Qt6::OpenGLWidgets Qt6::Concurrent Qt6::Test IxView::TurboJPEG)
+    endif()
+endif()
+
 # Optional image archives use the KArchive library already shipped with KRA/ORA
 # in the Windows SDK. Keep it out of the viewer's direct imports/startup path.
 option(IX_ARCHIVE_FORMATS "Build the optional read-only ZIP/CBZ image plugin when KArchive is available" ON)
@@ -143,6 +182,11 @@ if(TARGET Qt6::Network)
     add_library(ixextensions MODULE src/modules/extension_manager.cpp)
     set_target_properties(ixextensions PROPERTIES PREFIX "")
     target_link_libraries(ixextensions PRIVATE ixcore Qt6::Widgets Qt6::Network)
+    if(TARGET ix_model_pack)
+        add_dependencies(ixextensions ix_model_pack)
+        target_include_directories(ixextensions PRIVATE "${model_dir}")
+        target_compile_definitions(ixextensions PRIVATE IX_MODEL_PACK)
+    endif()
     target_compile_definitions(ixui PRIVATE IX_EXTENSIONS_MODULE="$<TARGET_FILE_NAME:ixextensions>")
     target_compile_definitions(IxView PRIVATE IX_EXTENSIONS_MODULE="$<TARGET_FILE_NAME:ixextensions>")
     add_dependencies(IxView ixextensions)
@@ -276,6 +320,9 @@ if(BUILD_TESTING)
         -o ${CMAKE_CURRENT_BINARY_DIR}/file-operation-test-results.txt,txt
         -o ${CMAKE_CURRENT_BINARY_DIR}/file-operation-test-results.xml,junitxml)
     qt_add_executable(ixview_extension_tests tests/extensions_ixview.cpp resources/app.qrc)
+    if(TARGET ix_model_pack AND TARGET ixextensions)
+        target_compile_definitions(ixview_extension_tests PRIVATE IX_MODEL_PACK_DIR="${model_dir}")
+    endif()
     target_link_libraries(ixview_extension_tests PRIVATE ixui Qt6::Test)
     target_compile_definitions(ixview_extension_tests PRIVATE
         IX_EXTENSION_OUTPUT="${ix_test_output}"

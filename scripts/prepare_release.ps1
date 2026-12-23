@@ -20,7 +20,7 @@ try {
     $env:PATH = "$sdkBin;$env:PATH"
     python scripts/build_tool_packs.py
     if ($LASTEXITCODE -ne 0) { throw 'Optionale Werkzeugpakete konnten nicht gebaut werden' }
-    & ./scripts/build.ps1 -Configuration Release -Test -RequireFullFeatures
+    & ./scripts/build.ps1 -Configuration Release -Test -RequireFullFeatures -WithModelPack
     if ($LASTEXITCODE -ne 0) { throw 'Build/Tests fehlgeschlagen' }
     foreach ($executable in @('uxzView.exe', 'uxzView-launcher.exe')) {
         python scripts/verify_windows_metadata.py "build/$executable"
@@ -32,7 +32,7 @@ try {
     }
     python scripts/dependency_sources.py --check-urls
     if ($LASTEXITCODE -ne 0) { throw 'Quellpaket-Zuordnung fehlgeschlagen' }
-    python scripts/package.py --release
+    python scripts/package.py --release --model-pack
     if ($LASTEXITCODE -ne 0) { throw 'Release-Paketierung fehlgeschlagen' }
 } finally {
     $env:PATH = $pathBefore

@@ -1,4 +1,8 @@
 [
+["Bilder und 3D-Modelle", "Images and 3D models", "이미지 및 3D 모델", "画像と3Dモデル", "Images et modèles 3D"],
+["3D-Erweiterung …", "3D extension …", "3D 확장 기능 …", "3D拡張機能 …", "Extension 3D …"],
+["Herunterladen und installieren", "Download and install", "다운로드 및 설치", "ダウンロードしてインストール", "Télécharger et installer"],
+["Zum Öffnen dieses Modells üxzView 3D installieren oder aktivieren.", "Install or enable üxzView 3D to open this model.", "이 모델을 열려면 üxzView 3D를 설치하거나 활성화하세요.", "このモデルを開くには üxzView 3D をインストールするか有効にしてください。", "Installez ou activez üxzView 3D pour ouvrir ce modèle."],
 ["Bewertung prüfen", "Review rating", "평점 확인", "評価を確認", "Vérifier la note"],
 ["Größenlimit überschritten. Datei wurde nicht gespeichert.", "Size limit exceeded. The file was not saved.", "크기 제한을 초과하여 파일을 저장하지 않았습니다.", "サイズ制限を超えたため、ファイルは保存されませんでした。", "Taille limite dépassée. Le fichier n’a pas été enregistré."],
 ["Zielgröße überschritten (%1 statt %2 Byte).", "Target size exceeded (%1 instead of %2 bytes).", "목표 크기를 초과했습니다(%2바이트 대신 %1바이트).", "目標サイズを超えました（%2 バイトに対して %1 バイト）。", "Taille cible dépassée (%1 au lieu de %2 octets)."],

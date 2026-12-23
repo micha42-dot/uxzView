@@ -6,6 +6,7 @@
 #include "menu_support.h"
 #include "worker_wait.h"
 #include "image_file_dialog.h"
+#include "model_open.h"
 #include "file_navigation.h"
 #include "view_fit_options.h"
 #include "extension_dialog.h"
@@ -988,7 +989,8 @@ void MainWindow::beginWork(std::function<WorkResult()> fn, WorkMode mode) {
     }));
 }
 void MainWindow::openPath(QString path, int pageIndex, bool checkChanges) {
-    openRequested({std::move(path), pageIndex, checkChanges});
+    if (!openModel(this, path))
+        openRequested({std::move(path), pageIndex, checkChanges});
 }
 void MainWindow::openRequested(DeferredOpen request) {
     const auto pageIndex = request.page;
@@ -1975,7 +1977,7 @@ void MainWindow::dispatch(const QString &cmd) {
     }
     if (cmd == QStringLiteral("open")) {
         auto p = openImageFile(this, IX_TEXT("Öffnen"),
-                               QSettings().value(QStringLiteral("files/directory")).toString(), registry_);
+                               QSettings().value(QStringLiteral("files/directory")).toString(), registry_, true);
         if (!p.isEmpty())
             openPath(p);
         return;

@@ -77,13 +77,16 @@ def validate_release(runtime, build=None):
         raise RuntimeError("Run dependency_sources.py --refresh-urls (unchanged runtime) or --check-urls; source availability check older than 24 hours")
 
 
-def package(release=False, build=None, runtime=None):
+def package(release=False, build=None, runtime=None, model_pack=False):
     audit()
     version = re.search(r"project\(IxView VERSION ([0-9.]+)", (ROOT / "CMakeLists.txt").read_text())[1]
     runtime = runtime if runtime is not None else ROOT / "dist/uxzView"
     if not (runtime / "uxzView.exe").is_file():
         raise RuntimeError("Run deploy.py before packaging")
     files = list(release_files(runtime))
+    for relative, _ in files:
+        if Path(relative).name.lower() in {'uxzview3d.exe', 'qt6opengl.dll', 'qt6openglwidgets.dll', 'uxzview-3d.ixtool'}:
+            raise RuntimeError('3D belongs in the separate download: ' + relative)
     runtime_bytes = sum(path.stat().st_size for _, path in files)
     viewer_bytes = sum(path.stat().st_size for relative, path in files if not relative.startswith("tools/"))
     tool_bytes = runtime_bytes - viewer_bytes
@@ -94,11 +97,12 @@ def package(release=False, build=None, runtime=None):
     else:
         validate_own_runtime(runtime, build)
     with staged_packages(runtime.parent) as destination:
-        write_packages(destination, runtime, files, version, runtime_bytes, tool_bytes, release)
+        write_packages(destination, runtime, files, version, runtime_bytes, tool_bytes, release,
+                       (build or ROOT / 'build') / 'model-pack' if model_pack else None)
     print(f"Windows packages: {runtime.parent}; version {version}; runtime {runtime_bytes/1e6:.2f} MB")
 
 
-def write_packages(destination, runtime, files, version, runtime_bytes, tool_bytes, release):
+def write_packages(destination, runtime, files, version, runtime_bytes, tool_bytes, release, model_dir=None):
     source = create_source_archive(destination / "uxzView-source.zip")
     binary = destination / "uxzView-win64.zip"
     with zipfile.ZipFile(binary, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
@@ -106,6 +110,16 @@ def write_packages(destination, runtime, files, version, runtime_bytes, tool_byt
             archive.write(path, "uxzView/" + relative)
         archive.write(source, source.name)
     assets = [binary, source]
+    if model_dir:
+        entry = json.loads((model_dir / 'entry.json').read_text(encoding='ascii'))
+        model = destination / 'uxzView-3D.ixtool'
+        shutil.copyfile(model_dir / model.name, model)
+        digest = hashlib.sha256(model.read_bytes()).hexdigest()
+        if (entry['version'] != version or entry['bytes'] != model.stat().st_size or entry['sha256'] != digest
+                or entry['packageUrl'] != f'https://github.com/micha42-dot/uxzView/releases/download/v{version}/{model.name}'
+                or digest.encode('ascii') not in (runtime_bin(runtime) / 'ixextensions.dll').read_bytes()):
+            raise RuntimeError('The 3D download does not match the deployed extension manager')
+        assets.append(model)
     if release:
         for name in ["SOURCES.md", "dependency-sources.json"]:
             target = destination / name
@@ -122,6 +136,8 @@ def write_packages(destination, runtime, files, version, runtime_bytes, tool_byt
     (destination / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
     if not release:
         return
+    optional_model = ('- **Optional 3D viewer** for GLB/glTF. Choose Options → Manage extensions → Function extensions '
+                      '→ üxzView 3D → Download and install, or install `uxzView-3D.ixtool` offline.\n') if model_dir else ''
     notes = f"""# üxzView {version}
 
 An image viewer inspired by IrfanView and nomacs. Previously named IxView; existing profiles remain compatible.
@@ -129,10 +145,10 @@ An image viewer inspired by IrfanView and nomacs. Previously named IxView; exist
 ## Downloads
 
 - **Windows x64:** `uxzView-win64.zip`. Ready-to-use runtime: {runtime_bytes/1e6:.2f} MB, including {tool_bytes/1e6:.2f} MB of offline recognition tools and five OCR languages. Targets Windows 10 version 1809 and newer; tested locally on Windows 11. This development build is unsigned.
-- **Source:** `uxzView-source.zip`, with Windows/Linux/macOS build instructions in `docs/PLATFORMS.md`. Prebuilt releases currently target Windows only.
+{optional_model}- **Source:** `uxzView-source.zip`, with Windows/Linux/macOS build instructions in `docs/PLATFORMS.md`. Prebuilt releases currently target Windows only.
 - **Third-party sources:** `SOURCES.md` links the corresponding source packages; `dependency-sources.json` records DLL hashes, package versions and custom codec builds.
 - **Included tools:** QR/barcode reading and Tesseract OCR are ready to use from `uxzView/tools`, with English, German, French, Japanese and Korean. All tools/languages remain removable. Separate `.ixtool` assets support reinstallation.
-- **Integrity:** `SHA256SUMS.txt` covers the four base download files; `uxzView-tools-SHA256SUMS.txt` covers the optional tool assets.
+- **Integrity:** `SHA256SUMS.txt` covers the release downloads. `uxzView-tools-SHA256SUMS.txt` covers the recognition tools.
 
 ## Changes and validation
 
@@ -147,5 +163,6 @@ if __name__ == "__main__":
     parser.add_argument("--release", action="store_true", help="Validate runtime/source origins and generate release notes")
     parser.add_argument('--build-dir', type=Path, default=ROOT / 'build')
     parser.add_argument('--stage', type=Path, default=ROOT / 'dist/uxzView')
+    parser.add_argument("--model-pack", action="store_true", help="Publish the 3D viewer as a separate .ixtool")
     args = parser.parse_args()
-    package(args.release, args.build_dir.resolve(), args.stage.resolve())
+    package(args.release, args.build_dir.resolve(), args.stage.resolve(), args.model_pack)

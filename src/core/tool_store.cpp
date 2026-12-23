@@ -152,7 +152,11 @@ QString ToolStore::compatibility(const QJsonObject &m) {
     } else if (kind == QStringLiteral("image-tool")) {
         const auto protocol = m.value(QStringLiteral("protocol")).toString();
         if ((id != QStringLiteral("zxing-cpp") || protocol != QStringLiteral("zxing-json-v1")) &&
-            (id != QStringLiteral("tesseract-ocr") || protocol != QStringLiteral("tesseract-text-v1")))
+            (id != QStringLiteral("tesseract-ocr") || protocol != QStringLiteral("tesseract-text-v1")) &&
+            (id != QStringLiteral("uxzview-3d") || protocol != QStringLiteral("gltf-viewer-v1") ||
+             m.value(QStringLiteral("entryPoint")).toString() != QStringLiteral("bin/uxzView3D.exe") ||
+             m.value(QStringLiteral("os")).toString() != QStringLiteral("windows") ||
+             m.value(QStringLiteral("arch")).toString() != QStringLiteral("x86_64")))
             return QStringLiteral("Dieses Werkzeugprotokoll wird noch nicht unterstützt.");
         if (!pathValid(m.value(QStringLiteral("entryPoint")).toString()) ||
             m.value(QStringLiteral("os")).toString() != PluginStore::platform() ||
@@ -176,6 +180,7 @@ QString ToolStore::executable(const QString &id) const {
     if (item.value(QStringLiteral("kind")).toString() != QStringLiteral("image-tool") ||
         !item.value(QStringLiteral("enabled")).toBool() || !compatibility(item).isEmpty())
         return {};
+    if (item.value(QStringLiteral("id")).toString() != id) return {};
     const auto file = packagePath(item) + QLatin1Char('/') + item.value(QStringLiteral("entryPoint")).toString();
     return containedFile(packagePath(item), file) ? file : QString();
 }

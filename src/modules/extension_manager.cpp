@@ -12,11 +12,14 @@
 #include <QVersionNumber>
 #include <QtNetwork>
 #include <QtWidgets>
+#ifdef IX_MODEL_PACK
+#include "model_catalog.h"
+#endif
 namespace {
 class Manager : public QDialog {
     using Domain = ix::ExtensionStorage::Domain;
   public:
-    Manager(QWidget *parent, const QString &tool = {}) : QDialog(parent) {
+    Manager(QWidget *parent, const QString &tool = {}) : QDialog(parent), requestedTool_(tool) {
         setObjectName(QStringLiteral("extensionManagerDialog"));
         setProperty("httpsAvailable", QSslSocket::supportsSsl());
         setWindowTitle(IX_TEXT("üxzView – Erweiterungen"));
@@ -186,7 +189,9 @@ class Manager : public QDialog {
                 if (item.value(QStringLiteral("origin")).toString() != QStringLiteral("installed")) return;
                 const auto error = toolStore_.setEnabled(item.value(QStringLiteral("id")).toString(), !item.value(QStringLiteral("enabled")).toBool());
                 setStatus(error.isEmpty() ? IX_TEXT("Gespeichert.") : ix::localized(error));
-                reload(Domain::Tools); return;
+                reload(Domain::Tools);
+                if (error.isEmpty()) finishModelRequest();
+                return;
             }
             auto origin = item.value(QStringLiteral("origin")).toString();
             QString error;
@@ -219,9 +224,13 @@ class Manager : public QDialog {
             const auto error = worker_.result(); busy_ = false;
             updateRoot();
             reload(workerDomain_); setStatus(error.isEmpty() ? success_ : ix::localized(error));
+            if (workerDomain_ == Domain::Tools && error.isEmpty()) finishModelRequest();
         });
         QFile catalog(QStringLiteral(":/tool-catalog.json"));
         if (catalog.open(QIODevice::ReadOnly)) bundled_ = QJsonDocument::fromJson(catalog.readAll()).object().value(QStringLiteral("packages")).toArray();
+#ifdef IX_MODEL_PACK
+        bundled_.append(QJsonDocument::fromJson(modelCatalog).object());
+#endif
         reload();
         if (!tool.isEmpty()) {
             tabs_->setCurrentIndex(1);
@@ -233,6 +242,8 @@ class Manager : public QDialog {
                 }
         }
         setStatus(ix::ExtensionStorage::restartPending(domain()) ? IX_TEXT("Neuer Erweiterungsordner vorgemerkt. Bitte üxzView neu starten.") : QString());
+        if (requestedTool_ == QStringLiteral("uxzview-3d") && !ix::ExtensionStorage::restartPending(domain()))
+            setStatus(IX_TEXT("Zum Öffnen dieses Modells üxzView 3D installieren oder aktivieren."));
     }
     ~Manager() override {
         disconnect(&worker_, nullptr, this, nullptr);
@@ -245,6 +256,11 @@ class Manager : public QDialog {
     }
 
   private:
+    const QString requestedTool_;
+    void finishModelRequest() {
+        if (requestedTool_ == QStringLiteral("uxzview-3d") && !toolStore_.executable(requestedTool_).isEmpty())
+            accept();
+    }
     void setStatus(const QString &text) {
         status_->setText(text);
         status_->setVisible(!text.isEmpty());
@@ -296,6 +312,10 @@ class Manager : public QDialog {
         choose_->setEnabled(mutableRoot);
         fetch_->setEnabled(!running);
         install_->setEnabled(mutableRoot && origin == QStringLiteral("catalog"));
+        const auto item = selected();
+        const bool remote = origin == QStringLiteral("catalog") && item.value(QStringLiteral("id")).toString() == QStringLiteral("uxzview-3d")
+                            && QUrl(item.value(QStringLiteral("packageUrl")).toString()).scheme() == QStringLiteral("https");
+        install_->setText(remote ? IX_TEXT("Herunterladen und installieren") : IX_TEXT("Installieren / aktualisieren"));
         toggle_->setEnabled(mutableRoot && (origin == QStringLiteral("installed") || origin == QStringLiteral("builtin")));
         remove_->setVisible(tabs_->currentIndex() == 1);
         remove_->setEnabled(mutableRoot && origin == QStringLiteral("installed"));
@@ -357,8 +377,10 @@ class Manager : public QDialog {
         });
         connect(reply, &QNetworkReply::finished, this, [this, reply, file, failed, drain, item, size] {
             drain(); reply_ = nullptr; updateButtons();
-            if (*failed || file->size() != size) setStatus(IX_TEXT("Downloadgröße stimmt nicht oder Datei ist nicht speicherbar."));
+            if (*failed) setStatus(IX_TEXT("Downloadgröße stimmt nicht oder Datei ist nicht speicherbar."));
+            else if (reply->error() == QNetworkReply::OperationCanceledError) setStatus(IX_TEXT("Abgebrochen."));
             else if (reply->error() != QNetworkReply::NoError) setStatus(reply->errorString());
+            else if (file->size() != size) setStatus(IX_TEXT("Downloadgröße stimmt nicht oder Datei ist nicht speicherbar."));
             else if (!file->flush()) setStatus(file->errorString());
             else installTool(file->fileName(), item, file);
             reply->deleteLater();
@@ -549,10 +571,24 @@ class Manager : public QDialog {
             if (!checkout.cdUp()) break;
         }
         for (qsizetype i = 0; i < all.size(); ++i) { auto item = all[i].toObject(); item.insert(QStringLiteral("catalogBase"), QUrl::fromLocalFile(local).toString()); all[i] = item; }
+#ifdef IX_MODEL_PACK
+        // A separately downloaded matching asset beside the launcher also
+        // works offline. Keep the embedded hash and length in either case.
+        const auto offline = QDir(ix::AppStorage::applicationHome()).filePath(QStringLiteral("uxzView-3D.ixtool"));
+        if (QFileInfo(offline).isFile()) {
+            auto item = all.last().toObject();
+            item.insert(QStringLiteral("packageUrl"), QUrl::fromLocalFile(offline).toString());
+            all[all.size() - 1] = item;
+        }
+#endif
         for (const auto &value : catalog_) {
             auto item = value.toObject();
             const auto kind = item.value(QStringLiteral("kind")).toString();
             if (kind != QStringLiteral("image-tool") && kind != QStringLiteral("ocr-language")) continue;
+#ifdef IX_MODEL_PACK
+            // Third-party catalogs cannot replace this release's pinned viewer.
+            if (item.value(QStringLiteral("id")).toString() == QStringLiteral("uxzview-3d")) continue;
+#endif
             // Prefer a hosted entry over bundled metadata for the same package.
             for (qsizetype i = all.size(); i > 0; --i)
                 if (all[i - 1].toObject().value(QStringLiteral("id")) == item.value(QStringLiteral("id"))) all.removeAt(i - 1);

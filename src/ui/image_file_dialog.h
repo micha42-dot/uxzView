@@ -9,5 +9,5 @@ class CodecRegistry;
 // Adds window-size controls and optional compression space to a Qt file picker.
 QScrollArea *addSavePickerControls(QFileDialog &picker, bool withCompression);
 QString openImageFile(QWidget *parent, const QString &caption, const QString &directory,
-                      const CodecRegistry &registry);
+                      const CodecRegistry &registry, bool allowModels = false);
 } // namespace ix

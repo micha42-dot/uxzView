@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "image_file_dialog.h"
+#include "model_open.h"
 #include "core/codec_registry.h"
 #include "core/localization.h"
 #include <QFileDialog>
@@ -79,14 +80,28 @@ QScrollArea *addSavePickerControls(QFileDialog &picker, bool withCompression) {
 }
 
 QString openImageFile(QWidget *parent, const QString &caption, const QString &directory,
-                      const CodecRegistry &registry) {
+                      const CodecRegistry &registry, bool allowModels) {
     QFileDialog picker(parent, caption);
     picker.setObjectName(QStringLiteral("imageOpenDialog"));
     picker.setOptions(QFileDialog::HideNameFilterDetails | QFileDialog::DontUseCustomDirectoryIcons);
     picker.setAcceptMode(QFileDialog::AcceptOpen);
     picker.setFileMode(QFileDialog::ExistingFile);
     if (!directory.isEmpty()) picker.setDirectory(directory);
-    picker.setNameFilters(registry.cachedOpenFilter().split(QStringLiteral(";;")));
+    auto filters = registry.cachedOpenFilter().split(QStringLiteral(";;"));
+    if (allowModels && QFileInfo(modelTool()).isExecutable()) {
+        auto &first = filters.first();
+        const int start = first.indexOf(QLatin1Char('('));
+        if (start >= 0) {
+            first = IX_TEXT("Bilder und 3D-Modelle") + QLatin1Char(' ') + first.mid(start);
+            first.insert(first.size() - 1, QStringLiteral(" *.glb *.gltf"));
+        }
+        filters.insert(1, QStringLiteral("3D (*.glb *.gltf)"));
+#if defined(Q_OS_WIN) && defined(IX_EXTENSIONS_MODULE)
+    } else if (allowModels) {
+        filters.insert(1, IX_TEXT("3D-Erweiterung …") + QStringLiteral(" (*.glb *.gltf)"));
+#endif
+    }
+    picker.setNameFilters(filters);
     // Native dialogs retain their OS geometry. Prepare the Qt fallback before
     // its first Show event instead of resizing an already visible browser.
     picker.ensurePolished();

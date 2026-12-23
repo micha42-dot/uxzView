@@ -9,6 +9,7 @@
 #include "core/tool_store.h"
 #include "core/recognition_input.h"
 #include "ui/tool_dialog.h"
+#include "ui/model_open.h"
 #include "ui/main_window.h"
 #include "ui/image_view.h"
 #include "ui/platform_support.h"
@@ -442,6 +443,80 @@ class ExtensionTests : public QObject {
         QVERIFY(process.waitForFinished(30000)); QCOMPARE(process.exitCode(), 0);
         QCOMPARE(QJsonDocument::fromJson(process.readAllStandardOutput()).array().size(), 0);
     }
+#ifdef IX_MODEL_PACK_DIR
+    void modelViewerDownloadAndOfflineInstall() {
+        const auto id = ix::modelToolId;
+        const auto src = QStringLiteral(IX_MODEL_PACK_DIR "/uxzView-3D.ixtool");
+        const auto entry = QJsonDocument::fromJson(get(QStringLiteral(IX_MODEL_PACK_DIR "/entry.json"))).object();
+        const auto local = path(QStringLiteral("app/uxzView-3D.ixtool"));
+        QVERIFY(QDir().mkpath(QFileInfo(local).absolutePath()));
+        ix::ToolStore store;
+        QVERIFY(ix::modelTool().isEmpty());
+        bool selected = false;
+        QTimer deadline;
+        deadline.setSingleShot(true);
+        connect(&deadline, &QTimer::timeout, this, [] {
+            if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+        });
+        const auto show = [&](bool offline) {
+            selected = false;
+            QTimer::singleShot(0, this, [&, offline] {
+                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                auto *table = dialog->findChild<QTableWidget *>(QStringLiteral("functionExtensionTable"));
+                auto *button = dialog->findChild<QPushButton *>(QStringLiteral("installCatalogExtension"));
+                if (table && table->currentRow() >= 0 && button && button->isEnabled()) {
+                    const auto item = table->item(table->currentRow(), 0)->data(Qt::UserRole).toJsonObject();
+                    const auto url = QUrl(item.value(QStringLiteral("packageUrl")).toString());
+                    selected = item.value(QStringLiteral("id")).toString() == id &&
+                        item.value(QStringLiteral("sha256")) == entry.value(QStringLiteral("sha256")) &&
+                        (offline ? url.isLocalFile() : url.scheme() == QStringLiteral("https") &&
+                         url.host() == QStringLiteral("github.com") && url.fileName() == QStringLiteral("uxzView-3D.ixtool"));
+                    if (offline && selected) { button->click(); return; }
+                }
+                dialog->reject();
+            });
+            deadline.start(10000);
+            ix::extensionManagerDialog(nullptr, id);
+            deadline.stop();
+        };
+        show(false);
+        QVERIFY(selected);
+        QVERIFY(store.package(id).isEmpty());
+        QVERIFY(QFile::copy(src, local));
+        auto wrong = entry;
+        wrong.insert(QStringLiteral("sha256"), QString(64, QLatin1Char('0')));
+        const std::atomic_bool cancel{false};
+        QVERIFY(!store.install(local, wrong, cancel).isEmpty());
+        QVERIFY(store.package(id).isEmpty());
+        show(true);
+        QVERIFY(selected);
+        const auto exe = ix::modelTool();
+        QVERIFY(QFileInfo(exe).isExecutable());
+        QVERIFY(exe.startsWith(store.root() + QLatin1Char('/')));
+        QVERIFY(QFileInfo::exists(QFileInfo(exe).dir().filePath(QStringLiteral("Qt6OpenGLWidgets.dll"))));
+        QString error;
+        auto use = store.acquire(id, {}, error);
+        QVERIFY2(use, qPrintable(error));
+        QProcess child;
+        ix::configureModelProcess(child, exe, store.root());
+        QVERIFY(put(path(QStringLiteral("bad.glb")), QByteArray("invalid")));
+        child.setArguments({QStringLiteral("-platform"), QStringLiteral("offscreen"), QStringLiteral("--snapshot"),
+                            path(QStringLiteral("bad.glb")), path(QStringLiteral("out.png"))});
+        child.start();
+        QVERIFY(child.waitForFinished(15000));
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(child.exitCode(), 2); // Reached the model parser with the deployed libraries.
+        QVERIFY(!store.remove(id, cancel).isEmpty());
+        use.reset();
+        QVERIFY(store.setEnabled(id, false).isEmpty());
+        QVERIFY(ix::modelTool().isEmpty());
+        QVERIFY(store.setEnabled(id, true).isEmpty());
+        QCOMPARE(ix::modelTool(), exe);
+        QVERIFY(store.remove(id, cancel).isEmpty());
+        QVERIFY(!QFileInfo::exists(exe));
+    }
+#endif
     void managerSectionsInstallAndDisable() {
 #ifdef IX_TEST_EXTENSIONS_MODULE
         provideLocalQrPackage();
@@ -464,7 +539,12 @@ class ExtensionTests : public QObject {
             if (!table || !install || !toggle || !remove) return;
             tabs->setCurrentIndex(1);
             if (stage == 0) {
-                if (table->rowCount() != 7) { dialog->reject(); return; }
+#ifdef IX_MODEL_PACK_DIR
+                constexpr int expectedRows = 8;
+#else
+                constexpr int expectedRows = 7;
+#endif
+                if (table->rowCount() != expectedRows) { dialog->reject(); return; }
                 auto *formats = dialog->findChild<QTableWidget *>(QStringLiteral("extensionTable"));
                 if (!formats || !formats->rowCount()) { dialog->reject(); return; }
                 firstFormat = formats->model()->index(0, 0);
