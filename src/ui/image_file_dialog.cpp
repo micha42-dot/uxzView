@@ -3,6 +3,7 @@
 #include "model_open.h"
 #include "core/codec_registry.h"
 #include "core/localization.h"
+#include "core/save_formats.h"
 #include <QFileDialog>
 #include <QFrame>
 #include <QGridLayout>
@@ -13,8 +14,75 @@
 #include <QStyle>
 #include <QToolButton>
 #include <QVBoxLayout>
+#ifdef Q_OS_WIN
+#include <QFileSystemModel>
+#include <qt_windows.h>
+#include <string>
+#endif
 
 namespace ix {
+#ifdef Q_OS_WIN
+namespace {
+QString windowText(HWND window) {
+    std::wstring text(GetWindowTextLengthW(window) + 1, L'\0');
+    text.resize(GetWindowTextW(window, text.data(), int(text.size())));
+    return QString::fromStdWString(text);
+}
+
+// Qt exposes the shell selection rather than the filename being edited.
+// The active popup can be the profile window, so match the native picker
+// by thread, owner and title. Only use a single visible editable combo.
+QString nativeSaveFileName(const QFileDialog &picker) {
+    if (!picker.parentWidget() || picker.findChild<QFileSystemModel *>())
+        return {};
+    struct Search {
+        HWND owner;
+        QString title;
+        HWND dialog = nullptr;
+    } search{reinterpret_cast<HWND>(picker.parentWidget()->internalWinId()), picker.windowTitle()};
+    if (!search.owner) return {};
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND window, LPARAM data) -> BOOL {
+        auto &s = *reinterpret_cast<Search *>(data);
+        if (GetWindow(window, GW_OWNER) != s.owner || !IsWindowVisible(window) ||
+            GetClassLongPtrW(window, GCW_ATOM) != 32770 || windowText(window) != s.title)
+            return TRUE;
+        s.dialog = window;
+        return FALSE;
+    }, reinterpret_cast<LPARAM>(&search));
+    if (!search.dialog) return {};
+    HWND editor = nullptr;
+    EnumChildWindows(search.dialog, [](HWND child, LPARAM data) -> BOOL {
+        wchar_t name[32];
+        if (!IsWindowVisible(child) || !GetClassNameW(child, name, 32) || wcscmp(name, L"ComboBox") != 0)
+            return TRUE;
+        COMBOBOXINFO combo{};
+        combo.cbSize = sizeof(combo);
+        if (!GetComboBoxInfo(child, &combo) || !combo.hwndItem ||
+            !GetClassNameW(combo.hwndItem, name, 32) || wcscmp(name, L"Edit") != 0)
+            return TRUE;
+        auto &found = *reinterpret_cast<HWND *>(data);
+        if (found) { found = nullptr; return FALSE; }
+        found = combo.hwndItem;
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&editor));
+    return editor ? windowText(editor) : QString();
+}
+} // namespace
+#endif
+
+void selectSaveProfileFormat(QFileDialog &picker, const SaveFormat &format, [[maybe_unused]] const QByteArray &previous) {
+    picker.setDefaultSuffix(format.suffix());
+    picker.selectNameFilter(format.filter());
+#ifdef Q_OS_WIN
+    // Unlike choosing a filter by hand, IFileDialog::SetFileTypeIndex leaves
+    // the old suffix in place. Preserve explicit extensions and typed paths.
+    const auto name = nativeSaveFileName(picker);
+    const QFileInfo file(name);
+    if (file.fileName() == name && canonicalSaveFormat(file.suffix().toLatin1()) == previous)
+        picker.selectFile(file.completeBaseName() + QLatin1Char('.') + format.suffix());
+#endif
+}
+
 QScrollArea *addSavePickerControls(QFileDialog &picker, bool withCompression) {
     auto *layout = picker.layout();
     if (!layout)

@@ -473,7 +473,7 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
             const QSize preferred = panel ? QSize(1020, 640) : QSize(800, 520);
             chooser.resize(preferred.boundedTo(available - QSize(64, 96)));
         }
-        auto previous = target.format;
+        auto currentFormat = target.format.id;
         const auto formatForFilter = [&](const QString &filter) -> QList<SaveFormat>::const_iterator {
             // Match by canonical id: Qt may list the same codec under a
             // different label or extension order (e.g. JFIF vs JPEG).
@@ -497,33 +497,28 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
             }
             return formats.cend();
         };
+        // Let the save dialog apply the filter's first suffix to the live filename.
+        // Until acceptance, selectedFiles() can be the last folder visited with
+        // the old default suffix appended, even while the user is editing a name.
         connect(&chooser, &QFileDialog::filterSelected, &session, [&](const QString &filter) {
             const auto next = formatForFilter(filter);
             if (next == formats.cend()) return;
-            const auto name = chooser.selectedFiles().value(0);
-            if (next->id != previous.id && !name.isEmpty() && canonicalSaveFormat(QFileInfo(name).suffix().toLatin1()) == previous.id)
-                chooser.selectFile(QFileInfo(name).dir().filePath(QFileInfo(name).completeBaseName() + QLatin1Char('.') + next->suffix()));
             chooser.setDefaultSuffix(next->suffix());
-            previous = *next;
+            currentFormat = next->id;
             if (companion && next->id != companion->options().format)
                 companion->setFormat(next->id);
         });
         if (companion) {
             connect(companion, &SaveOptionsDialog::optionsChanged, &session,
                     [&](const SaveOptions &updated) {
-                        if (updated.format == previous.id)
+                        if (updated.format == currentFormat)
                             return;
                         const auto match = std::find_if(formats.cbegin(), formats.cend(),
                                                         [&](const auto &f) { return f.id == updated.format; });
                         if (match == formats.cend())
                             return;
-                        const auto name = chooser.selectedFiles().value(0);
-                        if (!name.isEmpty() && canonicalSaveFormat(QFileInfo(name).suffix().toLatin1()) == previous.id)
-                            chooser.selectFile(QFileInfo(name).dir().filePath(
-                                QFileInfo(name).completeBaseName() + QLatin1Char('.') + match->suffix()));
-                        previous = *match;
-                        chooser.setDefaultSuffix(match->suffix());
-                        chooser.selectNameFilter(match->filter());
+                        const auto oldFormat = std::exchange(currentFormat, match->id);
+                        selectSaveProfileFormat(chooser, *match, oldFormat);
                     });
         }
         // The companion is shown alongside the chooser when enabled; closing
@@ -575,8 +570,8 @@ bool MainWindow::saveImage(bool selection, bool forceDialog) {
             showError(IX_TEXT("Ungültiger Dateiname."));
             return false;
         }
-        if (!companion && previous.id != saveOptions.format)
-            saveOptions = loadSaveOptions(previous.id);
+        if (!companion && currentFormat != saveOptions.format)
+            saveOptions = loadSaveOptions(currentFormat);
         if (saveOptions.format != target.format.id) {
             auto actual = loadSaveOptions(target.format.id);
             // Typed extensions take precedence, but cannot undo a privacy

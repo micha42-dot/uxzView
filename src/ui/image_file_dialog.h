@@ -6,6 +6,8 @@ class QScrollArea;
 class QWidget;
 namespace ix {
 class CodecRegistry;
+struct SaveFormat;
+void selectSaveProfileFormat(QFileDialog &picker, const SaveFormat &format, const QByteArray &previous);
 // Adds window-size controls and optional compression space to a Qt file picker.
 QScrollArea *addSavePickerControls(QFileDialog &picker, bool withCompression);
 QString openImageFile(QWidget *parent, const QString &caption, const QString &directory,

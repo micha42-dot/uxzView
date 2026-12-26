@@ -180,6 +180,79 @@ class SavingTests : public QObject {
         QCOMPARE(window.document().path, target);
         QTRY_COMPARE(QSettings().value(QStringLiteral("files/saved")).toStringList().value(0), target);
     }
+    void saveAsKeepsFilenameAfterFolderChange_data() {
+        QTest::addColumn<bool>("useProfile");
+        QTest::newRow("format-picker") << false;
+        QTest::newRow("jpeg-profile-and-edited-name") << true;
+    }
+    void saveAsKeepsFilenameAfterFolderChange() {
+        QFETCH(bool, useProfile);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto source = dir.filePath(QStringLiteral("Bild.v2.png"));
+        const auto destination = dir.filePath(QStringLiteral("Export"));
+        const auto folder = QDir(destination).filePath(QStringLiteral("Album.png"));
+        const auto stem = useProfile ? QStringLiteral("Eigener Name.v3") : QStringLiteral("Bild.v2");
+        const auto target = QDir(destination).filePath(stem + QStringLiteral(".jpg"));
+        QVERIFY(QDir().mkpath(folder));
+        QVERIFY(sample().save(source));
+        const auto original = contents(source);
+        QSettings().setValue(QStringLiteral("save/companion"), useProfile);
+        if (useProfile)
+            ix::storeSaveProfiles({{QStringLiteral("JPEG"), ix::defaultSaveOptions("jpeg").toJson()}});
+        ix::MainWindow window;
+        window.show();
+        window.openPath(source);
+        QTRY_VERIFY(!window.isBusy() && window.document().path == source);
+
+        bool seen = false;
+        QTimer driver;
+        connect(&driver, &QTimer::timeout, &window, [&] {
+            auto *modal = QApplication::activeModalWidget();
+            if (auto *box = qobject_cast<QMessageBox *>(modal)) { box->reject(); return; }
+            auto *picker = qobject_cast<QFileDialog *>(modal);
+            if (!picker) return;
+            if (seen) { picker->reject(); return; }
+            seen = true;
+            auto cancel = qScopeGuard([&] { picker->reject(); });
+            auto *edit = picker->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+            auto *view = picker->findChild<QListView *>(QStringLiteral("listView"));
+            QVERIFY(edit && view);
+            auto *model = qobject_cast<QFileSystemModel *>(view->model());
+            QVERIFY(model);
+            picker->setDirectory(destination);
+            if (useProfile) edit->setText(stem + QStringLiteral(".png"));
+            view->setFocus();
+            // Windows can report the last folder with the default suffix appended
+            // while the filename field still shows the intended export name.
+            const auto index = model->index(folder);
+            QVERIFY(index.isValid());
+            view->selectionModel()->select(index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+            QCOMPARE(picker->selectedFiles(), QStringList{folder});
+            QCOMPARE(edit->text(), stem + QStringLiteral(".png"));
+            if (useProfile) {
+                auto *load = picker->findChild<QPushButton *>(QStringLiteral("compressionProfileLoad"));
+                QVERIFY(load && load->isEnabled());
+                load->click();
+            } else {
+                const auto filter = picker->nameFilters().filter(QStringLiteral("JPEG")).value(0);
+                // Deliver the native notification with the folder still selected.
+                picker->filterSelected(filter);
+                picker->selectNameFilter(filter);
+            }
+            QCOMPARE(edit->text(), stem + QStringLiteral(".jpg"));
+            QCOMPARE(picker->selectedFiles(), QStringList{target});
+            cancel.dismiss();
+            QMetaObject::invokeMethod(picker, "accept", Qt::DirectConnection);
+        });
+        driver.start(20);
+        window.dispatch(QStringLiteral("saveAs"));
+        driver.stop();
+        QVERIFY(seen);
+        QCOMPARE(contents(source), original);
+        QCOMPARE(QImageReader(target).format(), QByteArray("jpeg"));
+        QCOMPARE(window.document().path, source);
+    }
     void jpegSliderSavesWhilePortableProfileIsBusy() {
         QSettings settings;
         settings.setValue(QStringLiteral("experimental/jpegli"), false);
